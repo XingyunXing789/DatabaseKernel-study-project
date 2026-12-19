@@ -11,6 +11,10 @@ relational database.
 - Query execution (Volcano model) & rule-based optimizer
 - Concurrency control (2PL, MVCC) & recovery (WAL/ARIES)
 
+## Roadmap
+- [docs/ROADMAP.md](docs/ROADMAP.md) — phased plan, tests define "done"
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — reference architecture notes
+
 ## Reference (ideas only, no code copied)
 - cmu-db/bustub — https://github.com/cmu-db/bustub
 - pingcap/talent-plan (TinyKV) — distributed KV/transaction ideas

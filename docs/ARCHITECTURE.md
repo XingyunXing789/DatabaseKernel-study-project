@@ -1,0 +1,87 @@
+# Reference Architecture Notes (BusTub)
+
+This project re-implements the ideas of cmu-db/bustub in our own code.
+This file records the reference architecture we learn from. It is a map for
+understanding, NOT code to copy.
+
+## High-level layering
+
+```
+        SQL string
+            |
+  +-------------------+
+  | Front-end          |  parse -> bind -> logical plan
+  +-------------------+
+            |
+  +-------------------+
+  | Optimizer          |  rule-based rewrites (predicate pushdown, ...)
+  +-------------------+
+            |
+  +-------------------+
+  | Execution engine   |  Volcano iterator model, pull-based operators
+  +-------------------+
+        |         |
+  +---------+ +----------------+
+  | Catalog | | B+ tree index  |
+  +---------+ +----------------+
+            |
+  +-------------------+
+  | Buffer pool        |  LRU-K, page pin/unpin, dirty tracking
+  +-------------------+
+            |
+  +-------------------+
+  | Disk manager       |  4KB pages in a single database file
+  +-------------------+
+```
+
+Concurrency control (2PL lock manager, MVCC) and recovery (WAL) cut across
+all layers above the buffer pool.
+
+## Module responsibilities (reference)
+
+| Module | Responsibility | Key abstractions |
+|---|---|---|
+| `common` / `util` | Shared types and helpers | page id, RID, exceptions, config |
+| `type` | Value/Column/Tuple type system | fixed-width values, schema |
+| `container` | Generic data structure shells | hash table, B+ tree skeletons |
+| `storage/page` | On-disk and in-memory page layouts | table pages, header pages, B+ tree pages |
+| `buffer` | Caching layer between memory and disk | DiskManager, BufferPoolManager, LRUKReplacer, PageGuard |
+| `storage/index` | Secondary index over tables | B+ tree with latch crabbing |
+| `catalog` | Metadata about tables and indexes | table name -> schema, index info |
+| `expression` | Tuple-level computations | comparisons, arithmetic, aggregates |
+| `optimizer` | Logical plan rewrites | predicate pushdown, column pruning, join elimination |
+| `execution` | Physical query execution | SeqScan, Insert, Update, Delete, joins, aggregates, sort, limit, top-N |
+| `concurrency` | Isolation between transactions | lock manager (2PL), transaction manager, MVCC |
+| `recovery` | Durability | WAL, checkpoint, ARIES-style replay |
+
+## Data flow of a query
+
+1. SQL text is parsed and bound against the catalog into a logical plan.
+2. The optimizer rewrites the logical plan (cheaper filters first, fewer
+   columns carried, useless joins removed).
+3. The plan is translated into a tree of physical operators (executors).
+4. Executors pull tuples one at a time from their children (Volcano model).
+5. Tuple access goes through the buffer pool; a miss reads the page from
+   disk, a hit keeps it pinned in memory.
+6. Index scans traverse the B+ tree instead of full table scans.
+
+## Design invariants worth learning
+
+- **Everything is a page.** The unit of I/O, caching, and eviction is one
+  4KB page. Upper layers never read raw bytes from disk directly.
+- **One path to disk.** All page access flows through the buffer pool, so
+  caching, pinning, and dirty-writeback live in exactly one place.
+- **Pull-based execution.** Each operator answers `Next()` with at most one
+  tuple; composability comes from this single contract.
+- **Metadata is data.** The catalog is queried like any table, which keeps
+  the kernel small and uniform.
+- **Contracts between layers.** Each layer exposes a narrow interface
+  (page id + byte buffer; schema + tuple; plan node + iterator). That is
+  what makes the system maintainable and extensible.
+
+## Extension points (for future improvements)
+
+- New operator: implement the executor interface + register in the planner.
+- New index type: implement the index interface used by the catalog.
+- New rewrite rule: plug into the optimizer pipeline.
+- New replacer/eviction policy: implement the replacer interface.
