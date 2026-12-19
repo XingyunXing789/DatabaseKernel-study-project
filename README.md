@@ -1,2 +1,26 @@
-# DatabaseKernel-study-project
-Personal study project: learning database internals (buffer pool, B+ tree, query execution/optimization, concurrency control, MVCC). Self-implemented by referencing public teaching DBs; no source code copied.
+# Database Kernel Study Project
+
+## What this is
+A personal learning project for database kernel / internals.
+Goal: understand and re-implement, by myself, core components of a
+relational database.
+
+## What I learned / focus
+- Buffer pool manager (LRU-K, page pin/unpin)
+- B+ tree index (concurrency, latch crabbing)
+- Query execution (Volcano model) & rule-based optimizer
+- Concurrency control (2PL, MVCC) & recovery (WAL/ARIES)
+
+## Reference (ideas only, no code copied)
+- cmu-db/bustub — https://github.com/cmu-db/bustub
+- pingcap/talent-plan (TinyKV) — distributed KV/transaction ideas
+- mysql/mysql-server — MySQL internals study
+
+## Note
+This is a study repository. All implementation code is written by me.
+No source code from the referenced repositories is copied.
+
+## License
+All rights reserved for now. The license will be decided as the project evolves.
+Feedback, issues and discussions are welcome.
+For permission to use, please open an issue or contact me.
