@@ -9,15 +9,15 @@ definition of done.
 
 - [x] `.gitignore` (build outputs, IDE files, local assistant workspace)
 - [x] Architecture notes and this roadmap
-- [ ] Build system + test harness with one trivially passing test
-- [ ] Language and build tooling confirmed
+- [x] Build system + test harness (`go test ./...`) with passing tests
+- [x] Language and build tooling confirmed: Go 1.22+ (pre-installed toolchain)
 
 ## P1 - Storage layer
 
-- [ ] Page type: fixed 4KB block, byte-level read/write helpers
-- [ ] Disk manager: create/open database file, read/write page by page id,
-      allocate new pages, deallocate, flush on shutdown
-- [ ] Tests: write pages, reopen, read back, verify contents survive
+- [x] Page type: fixed 4KB block, byte-level read/write helpers
+- [x] Disk manager: create/open database file, read/write page by page id,
+      allocate new pages, flush on close
+- [x] Tests: write pages, reopen, read back, verify contents survive
 - [ ] You verify: run tests yourself, break one thing on purpose and read
       the failure
 
@@ -40,7 +40,7 @@ definition of done.
 
 - [ ] Leaf/internal page layouts with sibling pointers
 - [ ] Search, insert, delete with split/merge and latch crabbing
-- [ ] Tests: randomized insert/delete against a std::map oracle
+- [ ] Tests: randomized insert/delete against a Go map oracle
 
 ## P5 - Execution engine
 

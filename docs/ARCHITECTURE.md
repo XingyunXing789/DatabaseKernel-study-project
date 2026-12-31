@@ -85,3 +85,14 @@ all layers above the buffer pool.
 - New index type: implement the index interface used by the catalog.
 - New rewrite rule: plug into the optimizer pipeline.
 - New replacer/eviction policy: implement the replacer interface.
+
+## Mapping to this repository
+
+| Reference layer | Our package | Status |
+|---|---|---|
+| `common` / `util` | `internal/common` | done (P0-P1) |
+| `storage/page`, disk side of `buffer` | `internal/storage` (`page.go`, `disk_manager.go`) | done (P1) |
+| buffer pool | `internal/buffer` | planned (P2) |
+| `catalog`, `storage/index` | `internal/catalog`, `internal/index` | planned (P3-P4) |
+| `execution` | `internal/execution` | planned (P5) |
+| `optimizer` | `internal/optimizer` | planned (P6) |

@@ -15,6 +15,17 @@ relational database.
 - [docs/ROADMAP.md](docs/ROADMAP.md) — phased plan, tests define "done"
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — reference architecture notes
 
+## Implementation
+Language: Go (1.22+). The package layout mirrors the layers in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and `go test ./...` is the
+test harness.
+
+## Build and test
+```
+go test ./...
+go vet ./...
+```
+
 ## Reference (ideas only, no code copied)
 - cmu-db/bustub — https://github.com/cmu-db/bustub
 - pingcap/talent-plan (TinyKV) — distributed KV/transaction ideas
