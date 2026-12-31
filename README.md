@@ -25,7 +25,9 @@ Current modules:
 - `internal/types` — row type system: `ColumnType`, `Schema`, `Value`, and `Tuple` with a strict row encoding (INT / BOOL / VARCHAR)
 - `internal/storage` — `Page` (fixed 4KB block), `DiskManager` (page I/O on one database file; allocation extends the file so every allocated page survives reopen), and `TablePage` (slotted page: slot directory, insert/get/update/delete, compaction)
 - `internal/buffer` — `LRUKReplacer` (eviction policy, configurable K), `BufferPoolManager` (frames, pin counts, dirty writeback, hit/miss/eviction stats) and `PageGuard` (scoped pin with idempotent `Release`)
-- `internal/table` — `Heap` (a chain of slotted pages over the buffer pool: insert, get, delete, update, scan; never pins two pages at once)
+- `internal/table` — `Heap` (a chain of slotted pages over the buffer pool: insert, get, delete, update, scan; never pins two pages at once; tail and free-page hints keep appends to one page visit)
+- `internal/catalog` — persistent catalog stored on page 0 (`Open`, `CreateTable`, `OpenTable`, `DropTable`, `ListTables`); typed `Table` wrapper that encodes/decodes rows with the table schema
+- `internal/index` — disk-backed B+ tree (`CreateBPlusTree`, `OpenBPlusTree`, `Insert`, `Get`, `Delete`, `Scan`, `Height`) mapping unique int64 keys to RIDs; leaf/internal pages, split, borrow, merge, root collapse, meta page for reopening
 
 ## Build and test
 ```

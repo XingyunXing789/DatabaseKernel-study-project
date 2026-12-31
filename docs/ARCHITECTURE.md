@@ -95,7 +95,8 @@ all layers above the buffer pool.
 | `storage/page`, disk side of `buffer` | `internal/storage` (`page.go`, `disk_manager.go`, `table_page.go`) | done (P1, P3) |
 | table heap (`storage/table`) | `internal/table` | done (P3) |
 | buffer pool | `internal/buffer` | done (P2) |
-| `catalog`, `storage/index` | `internal/catalog`, `internal/index` | planned (P3 follow-up, P4) |
+| `catalog` | `internal/catalog` | done (P3.5) |
+| `storage/index` | `internal/index` | done (P4, single-writer; latches come with P7) |
 | `execution` | `internal/execution` | planned (P5) |
 | `optimizer` | `internal/optimizer` | planned (P6) |
 
@@ -105,8 +106,10 @@ all layers above the buffer pool.
 |---|---|---|
 | `internal/storage` | `OpenDiskManager`, `AllocatePage`, `NumPages`, `ReadPage`, `WritePage`, `Flush`, `Close`; `FormatTablePage`, `OpenTablePage`, `InsertTuple`, `GetTuple`, `UpdateTuple`, `DeleteTuple`, `Compact`, `FreeSpace`, `TotalFreeSpace`, `MaxRecordSize` | file offset math (`pageID * PageSize`), bounds checks, file extension on allocation, zero-fill of unwritten pages, slotted page byte layout |
 | `internal/buffer` | `NewBufferPoolManager`, `NewBufferPoolManagerWithK`, `FetchPage`, `NewPage`, `UnpinPage`, `FlushPage`, `FlushAllPages`, `FetchPageGuarded`, `NewPageGuarded`, `Stats`; `NewLRUKReplacerWithK`, `RecordAccess`, `SetEvictable`, `Remove`, `Evict`; `PageGuard` | frame placement, pin counts, dirty bits, k-distance computation, statistics counters |
-| `internal/types` | `ColumnType` (`TypeInt`, `TypeBool`, `TypeVarchar`), `Column`, `Schema`, `Value`, `Tuple`, `Encode`, `DecodeTuple` | row byte encoding, type checks, truncation and trailing-byte checks |
-| `internal/table` | `CreateHeap`, `OpenHeap`, `FirstPageID`, `InsertTuple`, `GetTuple`, `DeleteTuple`, `UpdateTuple`, `Scan` | page-chain walking, new-page allocation and linking, record moving on growth |
+| `internal/types` | `ColumnType` (`TypeInt`, `TypeBool`, `TypeVarchar`), `Column`, `Schema`, `Value`, `Tuple`, `Encode`, `DecodeTuple`, `EncodeSchema`, `DecodeSchema` | row byte encoding, type checks, truncation and trailing-byte checks, schema codec |
+| `internal/table` | `CreateHeap`, `OpenHeap`, `FirstPageID`, `InsertTuple`, `GetTuple`, `DeleteTuple`, `UpdateTuple`, `Scan`, `InsertPageVisits` | page-chain walking, tail/free-page hints, new-page allocation and linking, record moving on growth |
+| `internal/catalog` | `Open`, `CreateTable`, `OpenTable`, `DropTable`, `ListTables`, `HasTable`; `Table.InsertTuple`, `GetTuple`, `DeleteTuple`, `UpdateTuple`, `Scan` | catalog page byte layout, schema validation, capacity check, rollback on failure |
+| `internal/index` | `CreateBPlusTree`, `OpenBPlusTree`, `MetaPageID`, `RootPageID`, `Height`, `Insert`, `Get`, `Delete`, `Scan` | node byte layout, separator rules, split/borrow/merge, root collapse, meta page updates |
 
 Reading the buffer pool code, keep these invariants in mind:
 1. `FetchPage` always returns a pinned page; every pin is released by exactly one `UnpinPage`.
@@ -124,6 +127,24 @@ Reading the table page code, keep these invariants in mind:
    `Compact` repacks the data area, which `InsertTuple` triggers when needed.
 4. `UpdateTuple` works in place only when the record does not grow; otherwise
    the heap inserts the new version first and deletes the old one, so RID changes.
+
+Reading the catalog and B+ tree code, keep these invariants in mind:
+1. Page 0 is the catalog. A table exists after a restart if and only if its
+   entry is on page 0; the schema never changes after creation.
+2. `CreateTable` checks that the new entry fits before it creates a heap, so
+   a full catalog never leaks a page; a failed persist rolls memory back.
+3. A B+ tree leaf holds up to 255 entries, an internal node up to 255
+   separators (256 children); every non-root page holds at least 127 entries.
+4. Internal separators follow one rule: child `c(i+1)` holds keys in
+   `[key[i], key[i+1])` and `c0` holds keys below `key[0]`.
+5. A leaf split moves the smallest key of the new right leaf up as the
+   separator; an internal split moves the middle key up and leaves two nodes.
+6. A leaf or internal node below 127 entries borrows from a sibling if the
+   sibling can spare an entry, otherwise the two merge; a root internal node
+   with zero keys collapses into its only child.
+7. `Scan` follows leaf next-pointers and pins at most one page at a time;
+   `Get` holds at most one pin; `Insert`/`Delete` pin the root-to-leaf path
+   plus at most one sibling and one fresh page (pool >= 2*height+3 frames).
 
 Why LRU-K and not plain LRU: a frame with fewer than K accesses has infinite
 distance and is evicted before any frame with a reuse history. A one-off scan

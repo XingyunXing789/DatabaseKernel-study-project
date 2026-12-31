@@ -202,6 +202,12 @@ func (bpm *BufferPoolManager) FlushAllPages() error {
 	return bpm.dm.Flush()
 }
 
+// NumPages reports how many pages exist in the underlying database file.
+// The catalog uses it to tell a brand-new file from an existing database.
+func (bpm *BufferPoolManager) NumPages() int {
+	return bpm.dm.NumPages()
+}
+
 // Stats returns a snapshot of the pool counters.
 func (bpm *BufferPoolManager) Stats() PoolStats {
 	bpm.mu.Lock()

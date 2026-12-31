@@ -390,3 +390,132 @@ func TestHeapStoresEncodedTuples(t *testing.T) {
 		}
 	}
 }
+
+// Appending without deletes must not walk the page chain: every insert
+// examines only the tail page (and, when the tail is full, the newly linked
+// page) instead of scanning from the first page.
+func TestAppendInsertDoesNotWalkChain(t *testing.T) {
+	env := newHeapEnv(t, 8)
+	const rows = 200
+	record := make([]byte, 1000)
+	for i := 0; i < rows; i++ {
+		record[0] = byte(i)
+		if _, err := env.heap.InsertTuple(record); err != nil {
+			t.Fatalf("InsertTuple(%d): %v", i, err)
+		}
+	}
+	// 200 rows of 1000 bytes need about 50 pages; a chain walk per insert
+	// would examine roughly 200*25 = 5000 pages.
+	if got := env.heap.InsertPageVisits(); got > 2*rows {
+		t.Fatalf("inserts examined %d pages for %d rows, want <= %d", got, rows, 2*rows)
+	}
+	seen := 0
+	if err := env.heap.Scan(func(common.RID, []byte) bool { seen++; return true }); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if seen != rows {
+		t.Fatalf("scan saw %d rows, want %d", seen, rows)
+	}
+}
+
+// Deleting a tuple records its page as a free-page hint, so the next insert
+// reuses the hole on the first page instead of growing the heap.
+func TestInsertReusesHoleLeftByDelete(t *testing.T) {
+	env := newHeapEnv(t, 4)
+	record := make([]byte, 1000)
+	// Four records fill the first page; the next four fill the second page.
+	rids := make([]common.RID, 8)
+	for i := range rids {
+		rid, err := env.heap.InsertTuple(record)
+		if err != nil {
+			t.Fatalf("InsertTuple(%d): %v", i, err)
+		}
+		rids[i] = rid
+	}
+	firstPage := env.heap.FirstPageID()
+	if rids[0].PageID != firstPage {
+		t.Fatalf("row 0 on page %d, want first page %d", rids[0].PageID, firstPage)
+	}
+	if err := env.heap.DeleteTuple(rids[0]); err != nil {
+		t.Fatalf("DeleteTuple: %v", err)
+	}
+
+	before := env.heap.InsertPageVisits()
+	reused, err := env.heap.InsertTuple([]byte("reused-hole"))
+	if err != nil {
+		t.Fatalf("InsertTuple after delete: %v", err)
+	}
+	if reused.PageID != firstPage {
+		t.Fatalf("new row landed on page %d, want the hole on page %d", reused.PageID, firstPage)
+	}
+	if got := env.heap.InsertPageVisits() - before; got != 1 {
+		t.Fatalf("insert after delete examined %d pages, want 1", got)
+	}
+	got, err := env.heap.GetTuple(reused)
+	if err != nil || string(got) != "reused-hole" {
+		t.Fatalf("GetTuple(reused) = %q, %v", got, err)
+	}
+}
+
+// After a restart the in-memory hints are gone. OpenHeap rebuilds them once
+// from the page chain: it rediscovers the tail and pages with holes, so the
+// first insert still reuses a deleted slot on an earlier page.
+func TestOpenHeapRebuildsHintsAfterReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reopen.db")
+	dm, err := storage.OpenDiskManager(path)
+	if err != nil {
+		t.Fatalf("OpenDiskManager: %v", err)
+	}
+	bpm := buffer.NewBufferPoolManager(8, dm)
+	heap, err := CreateHeap(bpm)
+	if err != nil {
+		t.Fatalf("CreateHeap: %v", err)
+	}
+	firstPage := heap.FirstPageID()
+	record := make([]byte, 1000)
+	rids := make([]common.RID, 12)
+	for i := range rids {
+		rid, err := heap.InsertTuple(record)
+		if err != nil {
+			t.Fatalf("InsertTuple(%d): %v", i, err)
+		}
+		rids[i] = rid
+	}
+	// Delete one row from the first page, leaving a hole there.
+	if err := heap.DeleteTuple(rids[0]); err != nil {
+		t.Fatalf("DeleteTuple: %v", err)
+	}
+	if err := bpm.FlushAllPages(); err != nil {
+		t.Fatalf("FlushAllPages: %v", err)
+	}
+	if err := dm.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	dm2, err := storage.OpenDiskManager(path)
+	if err != nil {
+		t.Fatalf("reopen DiskManager: %v", err)
+	}
+	defer dm2.Close()
+	bpm2 := buffer.NewBufferPoolManager(8, dm2)
+	reopened := OpenHeap(bpm2, firstPage)
+
+	reused, err := reopened.InsertTuple([]byte("after-reopen"))
+	if err != nil {
+		t.Fatalf("InsertTuple after reopen: %v", err)
+	}
+	if reused.PageID != firstPage {
+		t.Fatalf("row after reopen landed on page %d, want hole on page %d", reused.PageID, firstPage)
+	}
+	if _, err := reopened.InsertTuple([]byte("second")); err != nil {
+		t.Fatalf("second InsertTuple: %v", err)
+	}
+
+	seen := 0
+	if err := reopened.Scan(func(common.RID, []byte) bool { seen++; return true }); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if seen != 13 {
+		t.Fatalf("scan saw %d rows, want 13 (12 - 1 deleted + 2 inserted)", seen)
+	}
+}

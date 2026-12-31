@@ -46,12 +46,29 @@ definition of done.
 - [x] Table heap combining table pages via the buffer pool (`internal/table/heap.go`)
 - [x] Tests: insert tuples, iterate, read back by RID, delete/update, restart
       from disk, one-frame pool, records spanning pages
+- [x] Insert cost: tail hint plus free-page hints, so an append examines one page
+      instead of walking the whole chain (`InsertPageVisits` proves it)
+
+## P3.5 - Catalog
+
+- [x] Catalog page at page 0: magic, version, table entries (name, schema, first page id)
+- [x] `CreateTable` / `OpenTable` / `DropTable` / `ListTables`; typed `Table` wrapper
+- [x] Capacity check before heap creation, rollback when persisting fails, corrupt page rejected
+- [x] Tests: create/insert/reopen, drop persists, full catalog leaves no side effects, corrupted catalog rejected
+- [ ] Next: catalog entries for indexes; spill the catalog over several pages when page 0 is full
 
 ## P4 - B+ tree index
 
-- [ ] Leaf/internal page layouts with sibling pointers
-- [ ] Search, insert, delete with split/merge and latch crabbing
-- [ ] Tests: randomized insert/delete against a Go map oracle
+- [x] Meta page plus leaf/internal page layouts with doubly linked leaves
+- [x] Search, insert, delete with split, borrow, merge and root collapse
+- [~] Latch crabbing: deferred to P7. The buffer pool takes one mutex per
+      operation today, so the tree is single-writer for now
+- [x] Tests: randomized insert/delete against a Go map oracle, 3-level tree
+      rebalancing, descending deletes, small buffer pool, corrupt meta page
+- [x] Measured: 5,000 rows need 76 page fetches for a full heap scan versus
+      2.0 fetches for an index point lookup (tree height 2)
+- [ ] Next: index metadata in the catalog, VARCHAR/composite keys, recycling
+      pages that were merged away
 
 ## P5 - Execution engine
 
