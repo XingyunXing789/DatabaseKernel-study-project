@@ -30,7 +30,10 @@ func TestFetchPageReadsFromDiskAndCachesHit(t *testing.T) {
 	bpm, dm, _ := newTestPool(t, 2)
 
 	// Seed page 0 on disk directly through the disk manager.
-	id := dm.AllocatePage()
+	id, err := dm.AllocatePage()
+	if err != nil {
+		t.Fatalf("AllocatePage: %v", err)
+	}
 	seed := storage.NewPage()
 	fill(seed, 0xAA)
 	if err := dm.WritePage(id, seed); err != nil {
@@ -170,7 +173,9 @@ func TestAllFramesPinnedReturnsNoFreeFrame(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPage: %v", err)
 	}
-	dm.AllocatePage() // page 1 exists on disk but has no frame
+	if _, err := dm.AllocatePage(); err != nil { // page 1 exists on disk but has no frame
+		t.Fatalf("AllocatePage: %v", err)
+	}
 
 	if _, _, err := bpm.NewPage(); !errors.Is(err, ErrNoFreeFrame) {
 		t.Fatalf("NewPage with all frames pinned: err = %v, want ErrNoFreeFrame", err)
@@ -354,5 +359,178 @@ func TestUnpinAndFlushErrors(t *testing.T) {
 	}
 	if err := bpm.UnpinPage(id, false); !errors.Is(err, ErrPageNotPinned) {
 		t.Fatalf("UnpinPage on unpinned page: err = %v, want ErrPageNotPinned", err)
+	}
+}
+
+func TestStatsCountHitsMissesEvictionsAndWriteBacks(t *testing.T) {
+	bpm, dm, _ := newTestPool(t, 2)
+
+	// Two pages already exist on disk.
+	for i := 0; i < 2; i++ {
+		id, err := dm.AllocatePage()
+		if err != nil {
+			t.Fatalf("AllocatePage: %v", err)
+		}
+		seed := storage.NewPage()
+		fill(seed, byte(0x30+i))
+		if err := dm.WritePage(id, seed); err != nil {
+			t.Fatalf("WritePage(%d): %v", id, err)
+		}
+	}
+
+	// Miss page 0, hit page 0, miss page 1, hit page 0 again (0 is still cached).
+	for _, step := range []struct {
+		id  common.PageID
+		hit bool
+	}{{0, false}, {0, true}, {1, false}, {0, true}} {
+		if _, err := bpm.FetchPage(step.id); err != nil {
+			t.Fatalf("FetchPage(%d): %v", step.id, err)
+		}
+		if err := bpm.UnpinPage(step.id, true); err != nil {
+			t.Fatalf("UnpinPage(%d): %v", step.id, err)
+		}
+	}
+
+	// Pool size 2, frames hold pages 0 and 1. NewPage forces one eviction:
+	// both frames have two accesses now, so distance picks the victim; the
+	// evicted page is dirty and must be written back.
+	extra, extraID, err := bpm.NewPage()
+	if err != nil {
+		t.Fatalf("NewPage: %v", err)
+	}
+	fill(extra, 0x3F)
+	if err := bpm.UnpinPage(extraID, false); err != nil {
+		t.Fatalf("UnpinPage: %v", err)
+	}
+
+	stats := bpm.Stats()
+	if stats.Hits != 2 {
+		t.Fatalf("Hits = %d, want 2", stats.Hits)
+	}
+	if stats.Misses != 2 {
+		t.Fatalf("Misses = %d, want 2", stats.Misses)
+	}
+	if stats.Evictions != 1 {
+		t.Fatalf("Evictions = %d, want 1", stats.Evictions)
+	}
+	if stats.WriteBacks != 1 {
+		t.Fatalf("WriteBacks = %d, want 1", stats.WriteBacks)
+	}
+}
+
+func TestScanLoopHitRates(t *testing.T) {
+	const (
+		numPages = 16
+		poolSize = 4
+	)
+	bpm, dm, _ := newTestPool(t, poolSize)
+	for i := 0; i < numPages; i++ {
+		if _, err := dm.AllocatePage(); err != nil {
+			t.Fatalf("AllocatePage: %v", err)
+		}
+	}
+	visit := func(id common.PageID) {
+		t.Helper()
+		if _, err := bpm.FetchPage(id); err != nil {
+			t.Fatalf("FetchPage(%d): %v", id, err)
+		}
+		if err := bpm.UnpinPage(id, false); err != nil {
+			t.Fatalf("UnpinPage(%d): %v", id, err)
+		}
+	}
+
+	// Phase 1: one sequential scan over all 16 pages. Every access is the
+	// first touch of that page, so every access must miss.
+	for id := common.PageID(0); id < numPages; id++ {
+		visit(id)
+	}
+	s1 := bpm.Stats()
+	if s1.Hits != 0 || s1.Misses != numPages {
+		t.Fatalf("after scan: stats = %+v, want 0 hits and %d misses", s1, numPages)
+	}
+
+	// Phase 2: loop over 4 hot pages (working set == pool size) six times.
+	// The first round warms the pool (4 misses); the next five rounds must
+	// all hit (5 * 4 = 20 hits).
+	for round := 0; round < 6; round++ {
+		for id := common.PageID(0); id < 4; id++ {
+			visit(id)
+		}
+	}
+	s2 := bpm.Stats()
+	if got := s2.Hits - s1.Hits; got != 20 {
+		t.Fatalf("hot loop (working set 4, pool 4) added %d hits, want 20", got)
+	}
+	if got := s2.Misses - s1.Misses; got != 4 {
+		t.Fatalf("hot loop (working set 4, pool 4) added %d misses, want 4", got)
+	}
+
+	// Phase 3: loops over 8 pages (working set 2x pool size) six times.
+	// The frames holding pages 1..3 were hot in phase 2, so they have a
+	// finite k-distance; the cold pages loaded by this scan flood have
+	// infinite distance and are evicted first. LRU-K therefore keeps the
+	// hot frames: round 1 hits all 4 hot pages, later rounds keep 3 of
+	// them, for 4 + 5*3 = 19 hits out of 48 accesses.
+	for round := 0; round < 6; round++ {
+		for id := common.PageID(0); id < 8; id++ {
+			visit(id)
+		}
+	}
+	s3 := bpm.Stats()
+	if got := s3.Hits - s2.Hits; got != 19 {
+		t.Fatalf("scan flood (working set 8, pool 4) added %d hits, want 19", got)
+	}
+	if got := s3.Misses - s2.Misses; got != 29 {
+		t.Fatalf("scan flood added %d misses, want 29", got)
+	}
+}
+
+func runWarmThenFlood(t *testing.T, k, poolSize int) (hits int) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "warm-flood.db")
+	dm, err := storage.OpenDiskManager(path)
+	if err != nil {
+		t.Fatalf("OpenDiskManager: %v", err)
+	}
+	t.Cleanup(func() { _ = dm.Close() })
+	bpm := NewBufferPoolManagerWithK(poolSize, dm, k)
+	for i := 0; i < 8; i++ {
+		if _, err := dm.AllocatePage(); err != nil {
+			t.Fatalf("AllocatePage: %v", err)
+		}
+	}
+
+	visit := func(id common.PageID) {
+		t.Helper()
+		if _, err := bpm.FetchPage(id); err != nil {
+			t.Fatalf("FetchPage(%d): %v", id, err)
+		}
+		if err := bpm.UnpinPage(id, false); err != nil {
+			t.Fatalf("UnpinPage(%d): %v", id, err)
+		}
+	}
+	for round := 0; round < 3; round++ {
+		for id := common.PageID(0); id < 4; id++ {
+			visit(id)
+		}
+	}
+	before := bpm.Stats().Hits
+	for round := 0; round < 6; round++ {
+		for id := common.PageID(0); id < 8; id++ {
+			visit(id)
+		}
+	}
+	return bpm.Stats().Hits - before
+}
+
+func TestLRUKProtectsHotFramesUnlikeLRU(t *testing.T) {
+	// Same workload: warm 4 hot pages, then flood with an 8-page scan six
+	// times, using a pool of 4 frames. Plain LRU (K=1) evicts hot pages
+	// during the flood; LRU-K (K=2) keeps frames that proved reuse.
+	if got := runWarmThenFlood(t, 1, 4); got != 4 {
+		t.Fatalf("K=1 (LRU) hits during flood = %d, want 4", got)
+	}
+	if got := runWarmThenFlood(t, 2, 4); got != 19 {
+		t.Fatalf("K=2 (LRU-K) hits during flood = %d, want 19", got)
 	}
 }

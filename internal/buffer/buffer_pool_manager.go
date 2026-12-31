@@ -18,6 +18,16 @@ var (
 	ErrPageNotPinned = errors.New("buffer: page is not pinned")
 )
 
+// PoolStats is a snapshot of buffer pool counters since creation.
+// Hits and Misses count FetchPage calls only; NewPage allocates a fresh
+// page and is neither a hit nor a miss.
+type PoolStats struct {
+	Hits       int
+	Misses     int
+	Evictions  int
+	WriteBacks int
+}
+
 // BufferPoolManager keeps up to poolSize pages in memory (frames) on top of
 // a DiskManager. Upper layers never touch the disk directly.
 //
@@ -40,16 +50,29 @@ type BufferPoolManager struct {
 	dirty     []bool
 
 	frameTable map[common.PageID]common.FrameID
+
+	hits       int
+	misses     int
+	evictions  int
+	writeBacks int
 }
 
-// NewBufferPoolManager creates a pool of poolSize frames over dm.
+// NewBufferPoolManager creates a pool of poolSize frames over dm using the
+// default LRU-K policy (K = 2).
 func NewBufferPoolManager(poolSize int, dm *storage.DiskManager) *BufferPoolManager {
+	return NewBufferPoolManagerWithK(poolSize, dm, DefaultK)
+}
+
+// NewBufferPoolManagerWithK creates a pool whose replacer tracks the last k
+// accesses per frame. k = 1 degenerates into plain LRU; k = 2 is the
+// standard LRU-K used by database page caches.
+func NewBufferPoolManagerWithK(poolSize int, dm *storage.DiskManager, k int) *BufferPoolManager {
 	if poolSize <= 0 {
 		panic(fmt.Sprintf("buffer: pool size must be positive, got %d", poolSize))
 	}
 	bpm := &BufferPoolManager{
 		dm:         dm,
-		replacer:   NewLRUKReplacer(poolSize),
+		replacer:   NewLRUKReplacerWithK(poolSize, k),
 		pages:      make([]*storage.Page, poolSize),
 		pageIDs:    make([]common.PageID, poolSize),
 		pinCounts:  make([]int, poolSize),
@@ -70,6 +93,7 @@ func (bpm *BufferPoolManager) FetchPage(pageID common.PageID) (*storage.Page, er
 	defer bpm.mu.Unlock()
 
 	if frame, ok := bpm.frameTable[pageID]; ok {
+		bpm.hits++
 		bpm.pinCounts[frame]++
 		bpm.replacer.RecordAccess(frame)
 		bpm.replacer.SetEvictable(frame, false)
@@ -80,6 +104,7 @@ func (bpm *BufferPoolManager) FetchPage(pageID common.PageID) (*storage.Page, er
 	if err != nil {
 		return nil, err
 	}
+	bpm.misses++
 	if err := bpm.dm.ReadPage(pageID, bpm.pages[frame]); err != nil {
 		return nil, err
 	}
@@ -102,8 +127,12 @@ func (bpm *BufferPoolManager) NewPage() (*storage.Page, common.PageID, error) {
 	if err != nil {
 		return nil, common.InvalidPageID, err
 	}
+	pageID, err := bpm.dm.AllocatePage()
+	if err != nil {
+		// The frame was left free by acquireFrame, so there is nothing to undo.
+		return nil, common.InvalidPageID, err
+	}
 
-	pageID := bpm.dm.AllocatePage()
 	page := bpm.pages[frame]
 	page.Reset()
 
@@ -168,7 +197,21 @@ func (bpm *BufferPoolManager) FlushAllPages() error {
 		}
 		bpm.dirty[frame] = false
 	}
-	return nil
+	// WritePage only hands bytes to the operating system; ask the disk
+	// manager to sync so the flushed pages are durable on stable storage.
+	return bpm.dm.Flush()
+}
+
+// Stats returns a snapshot of the pool counters.
+func (bpm *BufferPoolManager) Stats() PoolStats {
+	bpm.mu.Lock()
+	defer bpm.mu.Unlock()
+	return PoolStats{
+		Hits:       bpm.hits,
+		Misses:     bpm.misses,
+		Evictions:  bpm.evictions,
+		WriteBacks: bpm.writeBacks,
+	}
 }
 
 // acquireFrame returns an empty frame, evicting a victim if needed.
@@ -184,14 +227,17 @@ func (bpm *BufferPoolManager) acquireFrame() (common.FrameID, error) {
 	if !ok {
 		return common.FrameID(-1), ErrNoFreeFrame
 	}
+	bpm.evictions++
 
 	if bpm.dirty[victim] {
 		if err := bpm.dm.WritePage(bpm.pageIDs[victim], bpm.pages[victim]); err != nil {
 			// Put the victim back so the frame is not leaked on a write error.
 			bpm.replacer.RecordAccess(victim)
 			bpm.replacer.SetEvictable(victim, true)
+			bpm.evictions--
 			return common.FrameID(-1), err
 		}
+		bpm.writeBacks++
 	}
 
 	delete(bpm.frameTable, bpm.pageIDs[victim])

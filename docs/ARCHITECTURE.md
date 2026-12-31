@@ -101,11 +101,19 @@ all layers above the buffer pool.
 
 | Package | Public surface | Hidden inside |
 |---|---|---|
-| `internal/storage` | `OpenDiskManager`, `AllocatePage`, `NumPages`, `ReadPage`, `WritePage`, `Flush`, `Close` | file offset math (`pageID * PageSize`), bounds checks, zero-fill of unwritten pages |
-| `internal/buffer` | `NewBufferPoolManager`, `FetchPage`, `NewPage`, `UnpinPage`, `FlushPage`, `FlushAllPages`; `NewLRUKReplacerWithK`, `RecordAccess`, `SetEvictable`, `Remove`, `Evict` | frame placement, pin counts, dirty bits, k-distance computation |
+| `internal/storage` | `OpenDiskManager`, `AllocatePage`, `NumPages`, `ReadPage`, `WritePage`, `Flush`, `Close` | file offset math (`pageID * PageSize`), bounds checks, file extension on allocation, zero-fill of unwritten pages |
+| `internal/buffer` | `NewBufferPoolManager`, `NewBufferPoolManagerWithK`, `FetchPage`, `NewPage`, `UnpinPage`, `FlushPage`, `FlushAllPages`, `FetchPageGuarded`, `NewPageGuarded`, `Stats`; `NewLRUKReplacerWithK`, `RecordAccess`, `SetEvictable`, `Remove`, `Evict`; `PageGuard` | frame placement, pin counts, dirty bits, k-distance computation, statistics counters |
 
 Reading the buffer pool code, keep these invariants in mind:
 1. `FetchPage` always returns a pinned page; every pin is released by exactly one `UnpinPage`.
 2. A frame is evictable only when its pin count is zero.
 3. A dirty frame is written back before the frame is reused; a clean frame is dropped as-is.
 4. Dirty is sticky: only `FlushPage` / `FlushAllPages` clears it.
+5. A `PageGuard` owns one pin; `Release` is idempotent and the page pointer is invalid after it.
+6. Every allocated page has physical space in the file, so `NumPages` survives reopen.
+
+Why LRU-K and not plain LRU: a frame with fewer than K accesses has infinite
+distance and is evicted before any frame with a reuse history. A one-off scan
+therefore cannot flush out frames that are known to be hot. The replacer is
+behind a narrow surface (`RecordAccess` / `SetEvictable` / `Evict` / `Remove`),
+so swapping in another policy (Clock, LRU, LFU) touches one file only.

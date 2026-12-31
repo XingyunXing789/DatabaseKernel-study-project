@@ -22,8 +22,8 @@ test harness.
 
 Current modules:
 - `internal/common` — shared constants and ids (`PageSize`, `PageID`, `FrameID`)
-- `internal/storage` — `Page` (fixed 4KB block) and `DiskManager` (page I/O on one database file)
-- `internal/buffer` — `LRUKReplacer` (eviction policy) and `BufferPoolManager` (frames, pin counts, dirty writeback)
+- `internal/storage` — `Page` (fixed 4KB block) and `DiskManager` (page I/O on one database file; allocation extends the file so every allocated page survives reopen)
+- `internal/buffer` — `LRUKReplacer` (eviction policy, configurable K), `BufferPoolManager` (frames, pin counts, dirty writeback, hit/miss/eviction stats) and `PageGuard` (scoped pin with idempotent `Release`)
 
 ## Build and test
 ```

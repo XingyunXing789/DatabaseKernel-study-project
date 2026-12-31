@@ -18,6 +18,8 @@ definition of done.
 - [x] Disk manager: create/open database file, read/write page by page id,
       allocate new pages, flush on close
 - [x] Tests: write pages, reopen, read back, verify contents survive
+- [x] Allocation is durable: `AllocatePage` extends the file immediately, so a page
+      that was allocated but never written still exists after reopen (regression test added)
 - [ ] You verify: run tests yourself, break one thing on purpose and read
       the failure
 
@@ -27,8 +29,11 @@ definition of done.
 - [x] Buffer pool manager: fetch/new/unpin/flush, dirty page writeback,
       eviction never picks a pinned frame (`internal/buffer/buffer_pool_manager.go`)
 - [x] Tests: cache hit identity, eviction order, dirty page persistence, no-free-frame errors
-- [ ] Page guard: automatic unpin on scope exit (follow-up)
-- [ ] You verify: inspect miss-rate behavior under a scan loop
+- [x] Page guard: scoped pin with idempotent `Release`, dirty tracking, leak demonstration test
+- [x] Pool stats: hits / misses / evictions / write-backs exposed through `Stats()`
+- [x] Behaviour test: LRU-K keeps hot frames during a scan flood, plain LRU does not (19 vs 4 hits)
+- [x] `FlushAllPages` now asks the disk manager to sync after writing dirty pages
+- [ ] You verify: inspect miss-rate behavior under a scan loop (use `Stats()`)
 
 ## P3 - Tuple & table
 

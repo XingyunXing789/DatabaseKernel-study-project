@@ -14,6 +14,10 @@ import (
 // has never been allocated.
 var ErrPageOutOfRange = errors.New("storage: page id out of range")
 
+// ErrAllocateFailed is returned when the file could not be extended for a
+// newly allocated page.
+var ErrAllocateFailed = errors.New("storage: allocate page failed")
+
 // DiskManager owns one database file and moves fixed-size pages between
 // memory and disk. It is the only component that touches the file directly;
 // upper layers reach disk only through it.
@@ -50,12 +54,21 @@ func OpenDiskManager(path string) (*DiskManager, error) {
 
 // AllocatePage returns a fresh page id and records it as allocated.
 // Allocation is monotonic: ids are never reused.
-func (dm *DiskManager) AllocatePage() common.PageID {
+//
+// The file is extended immediately so the new page physically exists as
+// zeros, even if it is never written. OpenDiskManager derives the page
+// count from the file size, so without this extension a page that was
+// allocated but not written would silently disappear after reopening.
+func (dm *DiskManager) AllocatePage() (common.PageID, error) {
 	dm.mu.Lock()
 	defer dm.mu.Unlock()
+
 	id := dm.nextPageID
+	if err := dm.file.Truncate(int64(id+1) * common.PageSize); err != nil {
+		return common.InvalidPageID, fmt.Errorf("%w: page %d: %v", ErrAllocateFailed, id, err)
+	}
 	dm.nextPageID++
-	return id
+	return id, nil
 }
 
 // NumPages returns how many pages have been allocated so far.

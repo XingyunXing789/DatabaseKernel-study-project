@@ -19,6 +19,15 @@ func mustOpen(t *testing.T, path string) *DiskManager {
 	return dm
 }
 
+func mustAllocate(t *testing.T, dm *DiskManager) common.PageID {
+	t.Helper()
+	id, err := dm.AllocatePage()
+	if err != nil {
+		t.Fatalf("AllocatePage: %v", err)
+	}
+	return id
+}
+
 func fillPage(p *Page, b byte) {
 	for i := range p.Data() {
 		p.Data()[i] = b
@@ -31,7 +40,11 @@ func TestAllocatePageIsMonotonic(t *testing.T) {
 		t.Fatalf("NumPages = %d, want 0", got)
 	}
 	for want := common.PageID(0); want < 5; want++ {
-		if got := dm.AllocatePage(); got != want {
+		got, err := dm.AllocatePage()
+		if err != nil {
+			t.Fatalf("AllocatePage: %v", err)
+		}
+		if got != want {
 			t.Fatalf("AllocatePage = %d, want %d", got, want)
 		}
 	}
@@ -43,7 +56,7 @@ func TestAllocatePageIsMonotonic(t *testing.T) {
 func TestWriteAndReadBackPages(t *testing.T) {
 	dm := mustOpen(t, filepath.Join(t.TempDir(), "test.db"))
 	for i := 0; i < 4; i++ {
-		id := dm.AllocatePage()
+		id := mustAllocate(t, dm)
 		p := NewPage()
 		fillPage(p, byte(i+1))
 		if err := dm.WritePage(id, p); err != nil {
@@ -67,7 +80,7 @@ func TestReopenKeepsPagesAndNextID(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.db")
 	dm := mustOpen(t, path)
 	for i := 0; i < 3; i++ {
-		id := dm.AllocatePage()
+		id := mustAllocate(t, dm)
 		p := NewPage()
 		fillPage(p, byte(0x10+i))
 		if err := dm.WritePage(id, p); err != nil {
@@ -96,8 +109,8 @@ func TestReopenKeepsPagesAndNextID(t *testing.T) {
 			t.Fatalf("page 1 byte %d = %d after reopen, want %d", j, b, 0x11)
 		}
 	}
-	if id := reopened.AllocatePage(); id != 3 {
-		t.Fatalf("AllocatePage after reopen = %d, want 3", id)
+	if id, err := reopened.AllocatePage(); err != nil || id != 3 {
+		t.Fatalf("AllocatePage after reopen = (%d, %v), want (3, nil)", id, err)
 	}
 }
 
@@ -114,7 +127,7 @@ func TestWriteUnallocatedPageFails(t *testing.T) {
 	if err := dm.WritePage(0, NewPage()); !errors.Is(err, ErrPageOutOfRange) {
 		t.Fatalf("WritePage(0) error = %v, want ErrPageOutOfRange", err)
 	}
-	dm.AllocatePage()
+	mustAllocate(t, dm)
 	if err := dm.WritePage(1, NewPage()); !errors.Is(err, ErrPageOutOfRange) {
 		t.Fatalf("WritePage(1) error = %v, want ErrPageOutOfRange", err)
 	}
@@ -122,8 +135,8 @@ func TestWriteUnallocatedPageFails(t *testing.T) {
 
 func TestReadAllocatedButUnwrittenPageIsZero(t *testing.T) {
 	dm := mustOpen(t, filepath.Join(t.TempDir(), "test.db"))
-	dm.AllocatePage()
-	dm.AllocatePage()
+	mustAllocate(t, dm)
+	mustAllocate(t, dm)
 	p := NewPage()
 	fillPage(p, 0xFF)
 	if err := dm.ReadPage(1, p); err != nil {
@@ -139,7 +152,7 @@ func TestReadAllocatedButUnwrittenPageIsZero(t *testing.T) {
 func TestNeighborPagesAreNotTouched(t *testing.T) {
 	dm := mustOpen(t, filepath.Join(t.TempDir(), "test.db"))
 	for i := 0; i < 3; i++ {
-		id := dm.AllocatePage()
+		id := mustAllocate(t, dm)
 		p := NewPage()
 		fillPage(p, byte(0xA0+i))
 		if err := dm.WritePage(id, p); err != nil {
@@ -161,7 +174,7 @@ func TestPageOffsetMatchesFormula(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.db")
 	dm := mustOpen(t, path)
 	for i := common.PageID(0); i < 8; i++ {
-		dm.AllocatePage()
+		mustAllocate(t, dm)
 	}
 	p := NewPage()
 	fillPage(p, 0x5A)
@@ -199,7 +212,7 @@ func TestOpenRejectsFileWithPartialPage(t *testing.T) {
 
 func TestFlushDoesNotLoseData(t *testing.T) {
 	dm := mustOpen(t, filepath.Join(t.TempDir(), "test.db"))
-	id := dm.AllocatePage()
+	id := mustAllocate(t, dm)
 	p := NewPage()
 	fillPage(p, 0x3C)
 	if err := dm.WritePage(id, p); err != nil {
@@ -214,5 +227,60 @@ func TestFlushDoesNotLoseData(t *testing.T) {
 	}
 	if got.Data()[0] != 0x3C {
 		t.Fatalf("first byte = %d, want 0x3C", got.Data()[0])
+	}
+}
+
+func TestAllocatePageExtendsFileImmediately(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	dm := mustOpen(t, path)
+	for i := 0; i < 3; i++ {
+		mustAllocate(t, dm)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if want := int64(3 * common.PageSize); info.Size() != want {
+		t.Fatalf("file size after 3 allocations = %d, want %d", info.Size(), want)
+	}
+}
+
+func TestAllocatedButUnwrittenPageSurvivesReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	dm := mustOpen(t, path)
+
+	for i := 0; i < 5; i++ {
+		mustAllocate(t, dm)
+	}
+	p := NewPage()
+	fillPage(p, 0x7E)
+	if err := dm.WritePage(0, p); err != nil {
+		t.Fatalf("WritePage(0): %v", err)
+	}
+	if err := dm.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := OpenDiskManager(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer reopened.Close()
+
+	if got := reopened.NumPages(); got != 5 {
+		t.Fatalf("NumPages after reopen = %d, want 5 (allocated pages must not disappear)", got)
+	}
+	got := NewPage()
+	fillPage(got, 0xFF)
+	if err := reopened.ReadPage(4, got); err != nil {
+		t.Fatalf("ReadPage(4) after reopen: %v", err)
+	}
+	for i, b := range got.Data() {
+		if b != 0 {
+			t.Fatalf("page 4 byte %d = %d, want 0 for an unwritten page", i, b)
+		}
+	}
+	if id, err := reopened.AllocatePage(); err != nil || id != 5 {
+		t.Fatalf("AllocatePage after reopen = (%d, %v), want (5, nil)", id, err)
 	}
 }
