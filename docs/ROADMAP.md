@@ -23,10 +23,11 @@ definition of done.
 
 ## P2 - Buffer pool
 
-- [ ] LRU-K replacer with eviction policy and frame tracking
-- [ ] Buffer pool manager: fetch/new/unpin pages, dirty page writeback,
-      page guards for automatic unpin
-- [ ] Tests: hit/miss counting, eviction order, dirty page persistence
+- [x] LRU-K replacer with eviction policy and frame tracking (`internal/buffer/lru_k_replacer.go`)
+- [x] Buffer pool manager: fetch/new/unpin/flush, dirty page writeback,
+      eviction never picks a pinned frame (`internal/buffer/buffer_pool_manager.go`)
+- [x] Tests: cache hit identity, eviction order, dirty page persistence, no-free-frame errors
+- [ ] Page guard: automatic unpin on scope exit (follow-up)
 - [ ] You verify: inspect miss-rate behavior under a scan loop
 
 ## P3 - Tuple & table

@@ -20,6 +20,11 @@ Language: Go (1.22+). The package layout mirrors the layers in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and `go test ./...` is the
 test harness.
 
+Current modules:
+- `internal/common` — shared constants and ids (`PageSize`, `PageID`, `FrameID`)
+- `internal/storage` — `Page` (fixed 4KB block) and `DiskManager` (page I/O on one database file)
+- `internal/buffer` — `LRUKReplacer` (eviction policy) and `BufferPoolManager` (frames, pin counts, dirty writeback)
+
 ## Build and test
 ```
 go test ./...

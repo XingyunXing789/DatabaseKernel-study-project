@@ -92,7 +92,20 @@ all layers above the buffer pool.
 |---|---|---|
 | `common` / `util` | `internal/common` | done (P0-P1) |
 | `storage/page`, disk side of `buffer` | `internal/storage` (`page.go`, `disk_manager.go`) | done (P1) |
-| buffer pool | `internal/buffer` | planned (P2) |
+| buffer pool | `internal/buffer` | done (P2): replacer + pool; page guard still planned |
 | `catalog`, `storage/index` | `internal/catalog`, `internal/index` | planned (P3-P4) |
 | `execution` | `internal/execution` | planned (P5) |
 | `optimizer` | `internal/optimizer` | planned (P6) |
+
+## Our package contracts (as implemented)
+
+| Package | Public surface | Hidden inside |
+|---|---|---|
+| `internal/storage` | `OpenDiskManager`, `AllocatePage`, `NumPages`, `ReadPage`, `WritePage`, `Flush`, `Close` | file offset math (`pageID * PageSize`), bounds checks, zero-fill of unwritten pages |
+| `internal/buffer` | `NewBufferPoolManager`, `FetchPage`, `NewPage`, `UnpinPage`, `FlushPage`, `FlushAllPages`; `NewLRUKReplacerWithK`, `RecordAccess`, `SetEvictable`, `Remove`, `Evict` | frame placement, pin counts, dirty bits, k-distance computation |
+
+Reading the buffer pool code, keep these invariants in mind:
+1. `FetchPage` always returns a pinned page; every pin is released by exactly one `UnpinPage`.
+2. A frame is evictable only when its pin count is zero.
+3. A dirty frame is written back before the frame is reused; a clean frame is dropped as-is.
+4. Dirty is sticky: only `FlushPage` / `FlushAllPages` clears it.
