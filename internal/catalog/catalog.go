@@ -34,8 +34,8 @@ var (
 
 // Catalog page layout (little-endian):
 //
-//	offset 0   magic       8 bytes "DBKCAT01"
-//	offset 8   version     uint32 (1)
+//	offset 0   magic       8 bytes "DBKCAT02"
+//	offset 8   version     uint32 (2)
 //	offset 12  numTables   uint32
 //	offset 16  dataLen     uint32  bytes used by entries after the header
 //	offset 20  reserved    uint32 (0)
@@ -46,10 +46,15 @@ var (
 //	             firstPageID  int32   first page of the table heap
 //	             schemaLen    uint32
 //	             schema       types.EncodeSchema output
+//	             numIndexes   uint32
+//	             indexes      concatenated, each:
+//	               idxNameLen uint32
+//	               idxName    idxNameLen bytes (UTF-8)
+//	               metaPageID int32   B+ tree meta page of the index
 const (
 	catalogPageID   = common.PageID(0)
-	catalogMagic    = "DBKCAT01"
-	catalogVersion  = 1
+	catalogMagic    = "DBKCAT02"
+	catalogVersion  = 2
 	catalogHeaderSz = 24
 )
 
@@ -72,6 +77,12 @@ type tableInfo struct {
 	name        string
 	firstPageID common.PageID
 	schema      *types.Schema
+	indexes     []*indexInfo
+}
+
+type indexInfo struct {
+	name       string
+	metaPageID common.PageID
 }
 
 // Open loads the catalog of an existing database file, or formats page 0 of
@@ -279,13 +290,22 @@ func encodeCatalog(infos []*tableInfo) []byte {
 		if info.schema != nil {
 			schemaBytes = types.EncodeSchema(info.schema)
 		}
-		payloadLen := 4 + len(name) + 4 + 4 + len(schemaBytes)
+		payloadLen := 4 + len(name) + 4 + 4 + len(schemaBytes) + 4
+		for _, idx := range info.indexes {
+			payloadLen += 4 + len(idx.name) + 4
+		}
 		appendU32(uint32(payloadLen))
 		appendU32(uint32(len(name)))
 		image = append(image, name...)
 		appendU32(uint32(int32(info.firstPageID)))
 		appendU32(uint32(len(schemaBytes)))
 		image = append(image, schemaBytes...)
+		appendU32(uint32(len(info.indexes)))
+		for _, idx := range info.indexes {
+			appendU32(uint32(len(idx.name)))
+			image = append(image, idx.name...)
+			appendU32(uint32(int32(idx.metaPageID)))
+		}
 	}
 	binary.LittleEndian.PutUint32(image[16:20], uint32(len(image)-catalogHeaderSz))
 	return image
@@ -366,11 +386,55 @@ func decodeEntry(payload []byte) (*tableInfo, error) {
 		return nil, fmt.Errorf("table %q: %w", name, err)
 	}
 	pos += schemaLen
+	if !remaining(4) {
+		return nil, fmt.Errorf("table %q: index count missing", name)
+	}
+	numIndexes := int(binary.LittleEndian.Uint32(payload[pos : pos+4]))
+	pos += 4
+	var indexes []*indexInfo
+	idxSeen := make(map[string]struct{}, numIndexes)
+	for i := 0; i < numIndexes; i++ {
+		idx, err := decodeIndexEntry(payload[pos:])
+		if err != nil {
+			return nil, fmt.Errorf("table %q index %d: %w", name, i, err)
+		}
+		if _, dup := idxSeen[idx.name]; dup {
+			return nil, fmt.Errorf("table %q: duplicate index name %q", name, idx.name)
+		}
+		idxSeen[idx.name] = struct{}{}
+		pos += 4 + len(idx.name) + 4
+		indexes = append(indexes, idx)
+	}
 	if pos != len(payload) {
 		return nil, fmt.Errorf("table %q: %d trailing bytes in entry", name, len(payload)-pos)
 	}
 	if firstPageID == common.InvalidPageID || firstPageID < 0 {
 		return nil, fmt.Errorf("table %q: invalid first page id %d", name, firstPageID)
 	}
-	return &tableInfo{name: name, firstPageID: firstPageID, schema: schema}, nil
+	return &tableInfo{name: name, firstPageID: firstPageID, schema: schema, indexes: indexes}, nil
+}
+
+// decodeIndexEntry parses one index entry: nameLen, name, metaPageID.
+func decodeIndexEntry(payload []byte) (*indexInfo, error) {
+	pos := 0
+	remaining := func(n int) bool { return n >= 0 && len(payload)-pos >= n }
+	if !remaining(4) {
+		return nil, errors.New("index name length missing")
+	}
+	nameLen := int(binary.LittleEndian.Uint32(payload[pos : pos+4]))
+	pos += 4
+	if nameLen <= 0 || !remaining(nameLen) {
+		return nil, fmt.Errorf("index name length %d is invalid", nameLen)
+	}
+	name := string(payload[pos : pos+nameLen])
+	pos += nameLen
+	if !remaining(4) {
+		return nil, fmt.Errorf("index %q: meta page id missing", name)
+	}
+	metaPageID := common.PageID(int32(binary.LittleEndian.Uint32(payload[pos : pos+4])))
+	pos += 4
+	if metaPageID == common.InvalidPageID || metaPageID < 0 {
+		return nil, fmt.Errorf("index %q: invalid meta page id %d", name, metaPageID)
+	}
+	return &indexInfo{name: name, metaPageID: metaPageID}, nil
 }

@@ -330,9 +330,85 @@ func (h *Heap) UpdateTuple(rid common.RID, record []byte) (common.RID, error) {
 	return newRID, nil
 }
 
+// HeapIterator walks a heap lazily: every Next call returns at most one
+// record and pins at most one page at a time. This is what makes the
+// pull-based (Volcano) execution model possible: an operator asks the scan
+// for the next record only when its parent asks it.
+//
+// Contract:
+//   - Next returns (rid, record, true, nil) for each live record, in
+//     page-chain order and then slot order, and (InvalidRID, nil, false,
+//     nil) once exhausted. After exhaustion every call returns false again.
+//   - Records are copied out of the page before it is released, so the
+//     caller may keep or modify the byte slice safely.
+//   - Deleting the record the iterator is currently visiting does not break
+//     the iteration: slots never shift, deletion only turns a slot into a
+//     tombstone.
+type HeapIterator struct {
+	h       *Heap
+	pageID  common.PageID // next page to load
+	curPage common.PageID // page the buffered entries came from
+	entries []iterEntry
+	pos     int
+	done    bool
+}
+
+type iterEntry struct {
+	slot   uint32
+	record []byte
+}
+
+// Iter returns a fresh iterator positioned before the first live record.
+func (h *Heap) Iter() *HeapIterator {
+	return &HeapIterator{h: h, pageID: h.first}
+}
+
+// Next advances the iterator. See HeapIterator for the contract.
+func (it *HeapIterator) Next() (common.RID, []byte, bool, error) {
+	if it.done {
+		return common.InvalidRID, nil, false, nil
+	}
+	for it.pos >= len(it.entries) {
+		if it.pageID == common.InvalidPageID {
+			it.done = true
+			return common.InvalidRID, nil, false, nil
+		}
+		guard, err := it.h.bpm.FetchPageGuarded(it.pageID)
+		if err != nil {
+			return common.InvalidRID, nil, false, err
+		}
+		tp, err := storage.OpenTablePage(guard.Page())
+		if err != nil {
+			_ = guard.Release()
+			return common.InvalidRID, nil, false, err
+		}
+		next := tp.NextPageID()
+		numSlots := tp.NumSlots()
+		it.entries = it.entries[:0]
+		for slot := 0; slot < numSlots; slot++ {
+			if record, ok := tp.GetTuple(uint32(slot)); ok {
+				it.entries = append(it.entries, iterEntry{
+					slot:   uint32(slot),
+					record: append([]byte(nil), record...),
+				})
+			}
+		}
+		if err := guard.Release(); err != nil {
+			return common.InvalidRID, nil, false, err
+		}
+		it.curPage = it.pageID
+		it.pageID = next
+		it.pos = 0
+	}
+	e := it.entries[it.pos]
+	it.pos++
+	return common.RID{PageID: it.curPage, SlotNum: e.slot}, e.record, true, nil
+}
+
 // Scan calls fn for every live record, in page-chain order and then slot
 // order. Returning false from fn stops the scan early. Pages are released
-// before fn runs, so fn may call back into the heap.
+// before fn runs, so fn may call back into the heap. For pull-based
+// consumers (the executor) prefer Iter instead.
 func (h *Heap) Scan(fn func(rid common.RID, record []byte) bool) error {
 	type entry struct {
 		slot   uint32

@@ -42,6 +42,13 @@ func (t *Table) Heap() *table.Heap {
 	return t.heap
 }
 
+// Iter returns a lazy iterator over the live rows. Records are still
+// encoded; the consumer decodes them with the table schema. The executor's
+// scan operator uses this to pull one row at a time.
+func (t *Table) Iter() *table.HeapIterator {
+	return t.heap.Iter()
+}
+
 // InsertTuple encodes and stores one row.
 func (t *Table) InsertTuple(tuple types.Tuple) (common.RID, error) {
 	raw, err := tuple.Encode(t.schema)

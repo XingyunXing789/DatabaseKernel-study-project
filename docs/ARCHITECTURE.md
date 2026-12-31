@@ -95,9 +95,9 @@ all layers above the buffer pool.
 | `storage/page`, disk side of `buffer` | `internal/storage` (`page.go`, `disk_manager.go`, `table_page.go`) | done (P1, P3) |
 | table heap (`storage/table`) | `internal/table` | done (P3) |
 | buffer pool | `internal/buffer` | done (P2) |
-| `catalog` | `internal/catalog` | done (P3.5) |
+| `catalog` | `internal/catalog` | done (P3.5, index metadata in P5 round) |
 | `storage/index` | `internal/index` | done (P4, single-writer; latches come with P7) |
-| `execution` | `internal/execution` | planned (P5) |
+| `execution` | `internal/executor` | done (P5 core: scan/filter/project/limit/values + insert/delete/update; IndexScan planned) |
 | `optimizer` | `internal/optimizer` | planned (P6) |
 
 ## Our package contracts (as implemented)
@@ -108,8 +108,9 @@ all layers above the buffer pool.
 | `internal/buffer` | `NewBufferPoolManager`, `NewBufferPoolManagerWithK`, `FetchPage`, `NewPage`, `UnpinPage`, `FlushPage`, `FlushAllPages`, `FetchPageGuarded`, `NewPageGuarded`, `Stats`; `NewLRUKReplacerWithK`, `RecordAccess`, `SetEvictable`, `Remove`, `Evict`; `PageGuard` | frame placement, pin counts, dirty bits, k-distance computation, statistics counters |
 | `internal/types` | `ColumnType` (`TypeInt`, `TypeBool`, `TypeVarchar`), `Column`, `Schema`, `Value`, `Tuple`, `Encode`, `DecodeTuple`, `EncodeSchema`, `DecodeSchema` | row byte encoding, type checks, truncation and trailing-byte checks, schema codec |
 | `internal/table` | `CreateHeap`, `OpenHeap`, `FirstPageID`, `InsertTuple`, `GetTuple`, `DeleteTuple`, `UpdateTuple`, `Scan`, `InsertPageVisits` | page-chain walking, tail/free-page hints, new-page allocation and linking, record moving on growth |
-| `internal/catalog` | `Open`, `CreateTable`, `OpenTable`, `DropTable`, `ListTables`, `HasTable`; `Table.InsertTuple`, `GetTuple`, `DeleteTuple`, `UpdateTuple`, `Scan` | catalog page byte layout, schema validation, capacity check, rollback on failure |
+| `internal/catalog` | `Open`, `CreateTable`, `OpenTable`, `DropTable`, `ListTables`, `HasTable`, `CreateIndex`, `OpenIndex`, `DropIndex`, `ListIndexes`; `Table.InsertTuple`, `GetTuple`, `DeleteTuple`, `UpdateTuple`, `Scan`, `Iter` | catalog page byte layout (v2, index entries), schema validation, capacity check with cloned probe, rollback on failure |
 | `internal/index` | `CreateBPlusTree`, `OpenBPlusTree`, `MetaPageID`, `RootPageID`, `Height`, `Insert`, `Get`, `Delete`, `Scan` | node byte layout, separator rules, split/borrow/merge, root collapse, meta page updates |
+| `internal/executor` | `Executor` interface, `ErrIteratorDone`; `NewValuesExec`, `NewSeqScan`, `NewFilter`, `NewProject`, `NewLimit`, `NewInsert`, `NewDelete`, `NewUpdate`; expressions `ColumnRef`, `Constant`, `Comparison`, `And`, `Not`; source/target interfaces `ScanSource`, `InsertTarget`, `DeleteTarget`, `UpdateTarget` | pipeline wiring, pull-loop mechanics, one-shot count rows of write operators |
 
 Reading the buffer pool code, keep these invariants in mind:
 1. `FetchPage` always returns a pinned page; every pin is released by exactly one `UnpinPage`.
@@ -151,3 +152,13 @@ distance and is evicted before any frame with a reuse history. A one-off scan
 therefore cannot flush out frames that are known to be hot. The replacer is
 behind a narrow surface (`RecordAccess` / `SetEvictable` / `Evict` / `Remove`),
 so swapping in another policy (Clock, LRU, LFU) touches one file only.
+
+Reading the executor code, keep these invariants in mind:
+1. `Next` returns at most one tuple; exhaustion is the `ErrIteratorDone`
+   sentinel, and the operator keeps reporting it until re-`Init`ed.
+2. Every operator pins at most one page of the underlying heap, so a
+   1-frame buffer pool can run any read pipeline.
+3. Write operators (insert/delete/update) drain their child once and emit a
+   single count row; rows already written stay written if a later write fails.
+4. Expressions are pure functions of the tuple; comparing values of
+   different kinds is an error, never a silent false.

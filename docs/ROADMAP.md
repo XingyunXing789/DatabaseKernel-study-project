@@ -55,7 +55,10 @@ definition of done.
 - [x] `CreateTable` / `OpenTable` / `DropTable` / `ListTables`; typed `Table` wrapper
 - [x] Capacity check before heap creation, rollback when persisting fails, corrupt page rejected
 - [x] Tests: create/insert/reopen, drop persists, full catalog leaves no side effects, corrupted catalog rejected
-- [ ] Next: catalog entries for indexes; spill the catalog over several pages when page 0 is full
+- [x] Index metadata (v2 format): `CreateIndex` / `OpenIndex` / `DropIndex` / `ListIndexes`
+      record each B+ tree's meta page id, so indexes survive a restart; probed
+      table is cloned so the capacity check never mutates live entries
+- [ ] Next: spill the catalog over several pages when page 0 is full
 
 ## P4 - B+ tree index
 
@@ -67,15 +70,26 @@ definition of done.
       rebalancing, descending deletes, small buffer pool, corrupt meta page
 - [x] Measured: 5,000 rows need 76 page fetches for a full heap scan versus
       2.0 fetches for an index point lookup (tree height 2)
-- [ ] Next: index metadata in the catalog, VARCHAR/composite keys, recycling
-      pages that were merged away
+- [ ] Next: VARCHAR/composite keys, recycling pages that were merged away
 
 ## P5 - Execution engine
 
-- [ ] Executor interface (Volcano: Init/Next)
-- [ ] SeqScan, Insert, Update, Delete over the table heap
-- [ ] Expression evaluation (comparisons, arithmetic)
-- [ ] Tests: end-to-end insert then scan with predicate
+- [x] Executor interface (Volcano: `Init` / `Next` / `ErrIteratorDone`), scan
+      source and write target interfaces decoupled from the catalog
+- [x] Lazy heap iterator (`Heap.Iter`): one pin at a time, records copied out
+      before the page is released, so a 1-frame pool streams a full table
+- [x] SeqScan over the heap iterator; Values as an inline source
+- [x] Expressions: `ColumnRef`, `Constant`, `Comparison` (=, !=, <, <=, >, >=),
+      `And` (short-circuit), `Not`; cross-type comparisons are loud errors
+- [x] Transform operators: Filter, Project (reorder/drop/duplicate columns),
+      Limit (stops pulling from the child)
+- [x] Write operators: Insert, Delete, Update; each drains its child once and
+      emits one count row (`rows_inserted` / `rows_deleted` / `rows_updated`)
+- [x] Tests: end-to-end insert -> scan -> filter -> project -> limit pipeline,
+      delete/update with predicate, restart persistence, 1-frame pool scan,
+      type mismatch and arity errors
+- [ ] Next: arithmetic expressions, an `IndexScan` operator that uses the
+      B+ tree instead of the heap chain
 
 ## P6 - Optimizer
 

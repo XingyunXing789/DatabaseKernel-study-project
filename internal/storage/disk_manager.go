@@ -22,6 +22,7 @@ var ErrAllocateFailed = errors.New("storage: allocate page failed")
 // memory and disk. It is the only component that touches the file directly;
 // upper layers reach disk only through it.
 type DiskManager struct {
+	path       string
 	mu         sync.Mutex
 	file       *os.File
 	nextPageID common.PageID
@@ -47,10 +48,15 @@ func OpenDiskManager(path string) (*DiskManager, error) {
 			path, size, common.PageSize)
 	}
 	return &DiskManager{
+		path:       path,
 		file:       f,
 		nextPageID: common.PageID(size / common.PageSize),
 	}, nil
 }
+
+// Path returns the database file path. It lets callers reopen the same file
+// (for restart tests) without keeping the path around themselves.
+func (dm *DiskManager) Path() string { return dm.path }
 
 // AllocatePage returns a fresh page id and records it as allocated.
 // Allocation is monotonic: ids are never reused.
