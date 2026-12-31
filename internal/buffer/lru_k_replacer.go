@@ -161,14 +161,15 @@ func (r *LRUKReplacer) Evict() (common.FrameID, bool) {
 	return bestFrame, true
 }
 
-// kDistance returns the backward k-distance of e. The second result is
-// true when the frame has been accessed fewer than k times.
+// kDistance returns the backward k-distance of e: the time of the last
+// access minus the time of the k-th most recent access. The second result
+// is true when the frame has been accessed fewer than k times.
 func (r *LRUKReplacer) kDistance(e *lruEntry) (uint64, bool) {
 	if r.k == 1 || len(e.history) < r.k {
 		return 0, true
 	}
 	n := len(e.history)
-	return e.history[n-1] - e.history[n-2], false
+	return e.history[n-1] - e.history[n-r.k], false
 }
 
 // Size reports how many evictable frames are currently tracked.

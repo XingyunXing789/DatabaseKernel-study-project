@@ -21,9 +21,11 @@ Language: Go (1.22+). The package layout mirrors the layers in
 test harness.
 
 Current modules:
-- `internal/common` — shared constants and ids (`PageSize`, `PageID`, `FrameID`)
-- `internal/storage` — `Page` (fixed 4KB block) and `DiskManager` (page I/O on one database file; allocation extends the file so every allocated page survives reopen)
+- `internal/common` — shared constants and ids (`PageSize`, `PageID`, `FrameID`, `RID`)
+- `internal/types` — row type system: `ColumnType`, `Schema`, `Value`, and `Tuple` with a strict row encoding (INT / BOOL / VARCHAR)
+- `internal/storage` — `Page` (fixed 4KB block), `DiskManager` (page I/O on one database file; allocation extends the file so every allocated page survives reopen), and `TablePage` (slotted page: slot directory, insert/get/update/delete, compaction)
 - `internal/buffer` — `LRUKReplacer` (eviction policy, configurable K), `BufferPoolManager` (frames, pin counts, dirty writeback, hit/miss/eviction stats) and `PageGuard` (scoped pin with idempotent `Release`)
+- `internal/table` — `Heap` (a chain of slotted pages over the buffer pool: insert, get, delete, update, scan; never pins two pages at once)
 
 ## Build and test
 ```

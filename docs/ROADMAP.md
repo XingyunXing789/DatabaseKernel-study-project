@@ -33,14 +33,19 @@ definition of done.
 - [x] Pool stats: hits / misses / evictions / write-backs exposed through `Stats()`
 - [x] Behaviour test: LRU-K keeps hot frames during a scan flood, plain LRU does not (19 vs 4 hits)
 - [x] `FlushAllPages` now asks the disk manager to sync after writing dirty pages
+- [x] Bug fix: the k-distance used the second-most-recent access even when K > 2;
+      it now uses the k-th most recent one (regression test with K = 3)
 - [ ] You verify: inspect miss-rate behavior under a scan loop (use `Stats()`)
 
 ## P3 - Tuple & table
 
-- [ ] Column/schema/value type system
-- [ ] Table page layout with slot directory, insert/read tuples, RID
-- [ ] Table heap combining table pages via the buffer pool
-- [ ] Tests: insert tuples, iterate, read back by RID
+- [x] Column/schema/value type system (`internal/types`): typed `Value`,
+      `Tuple.Encode` / `DecodeTuple` with strict corruption checks
+- [x] Table page layout with slot directory, insert/read/update/delete, RID
+      (`internal/storage/table_page.go`): tombstones on delete, compaction on insert
+- [x] Table heap combining table pages via the buffer pool (`internal/table/heap.go`)
+- [x] Tests: insert tuples, iterate, read back by RID, delete/update, restart
+      from disk, one-frame pool, records spanning pages
 
 ## P4 - B+ tree index
 

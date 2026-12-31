@@ -91,9 +91,11 @@ all layers above the buffer pool.
 | Reference layer | Our package | Status |
 |---|---|---|
 | `common` / `util` | `internal/common` | done (P0-P1) |
-| `storage/page`, disk side of `buffer` | `internal/storage` (`page.go`, `disk_manager.go`) | done (P1) |
-| buffer pool | `internal/buffer` | done (P2): replacer + pool; page guard still planned |
-| `catalog`, `storage/index` | `internal/catalog`, `internal/index` | planned (P3-P4) |
+| `type` | `internal/types` (column types, schema, value, tuple encoding) | done (P3) |
+| `storage/page`, disk side of `buffer` | `internal/storage` (`page.go`, `disk_manager.go`, `table_page.go`) | done (P1, P3) |
+| table heap (`storage/table`) | `internal/table` | done (P3) |
+| buffer pool | `internal/buffer` | done (P2) |
+| `catalog`, `storage/index` | `internal/catalog`, `internal/index` | planned (P3 follow-up, P4) |
 | `execution` | `internal/execution` | planned (P5) |
 | `optimizer` | `internal/optimizer` | planned (P6) |
 
@@ -101,8 +103,10 @@ all layers above the buffer pool.
 
 | Package | Public surface | Hidden inside |
 |---|---|---|
-| `internal/storage` | `OpenDiskManager`, `AllocatePage`, `NumPages`, `ReadPage`, `WritePage`, `Flush`, `Close` | file offset math (`pageID * PageSize`), bounds checks, file extension on allocation, zero-fill of unwritten pages |
+| `internal/storage` | `OpenDiskManager`, `AllocatePage`, `NumPages`, `ReadPage`, `WritePage`, `Flush`, `Close`; `FormatTablePage`, `OpenTablePage`, `InsertTuple`, `GetTuple`, `UpdateTuple`, `DeleteTuple`, `Compact`, `FreeSpace`, `TotalFreeSpace`, `MaxRecordSize` | file offset math (`pageID * PageSize`), bounds checks, file extension on allocation, zero-fill of unwritten pages, slotted page byte layout |
 | `internal/buffer` | `NewBufferPoolManager`, `NewBufferPoolManagerWithK`, `FetchPage`, `NewPage`, `UnpinPage`, `FlushPage`, `FlushAllPages`, `FetchPageGuarded`, `NewPageGuarded`, `Stats`; `NewLRUKReplacerWithK`, `RecordAccess`, `SetEvictable`, `Remove`, `Evict`; `PageGuard` | frame placement, pin counts, dirty bits, k-distance computation, statistics counters |
+| `internal/types` | `ColumnType` (`TypeInt`, `TypeBool`, `TypeVarchar`), `Column`, `Schema`, `Value`, `Tuple`, `Encode`, `DecodeTuple` | row byte encoding, type checks, truncation and trailing-byte checks |
+| `internal/table` | `CreateHeap`, `OpenHeap`, `FirstPageID`, `InsertTuple`, `GetTuple`, `DeleteTuple`, `UpdateTuple`, `Scan` | page-chain walking, new-page allocation and linking, record moving on growth |
 
 Reading the buffer pool code, keep these invariants in mind:
 1. `FetchPage` always returns a pinned page; every pin is released by exactly one `UnpinPage`.
@@ -111,6 +115,15 @@ Reading the buffer pool code, keep these invariants in mind:
 4. Dirty is sticky: only `FlushPage` / `FlushAllPages` clears it.
 5. A `PageGuard` owns one pin; `Release` is idempotent and the page pointer is invalid after it.
 6. Every allocated page has physical space in the file, so `NumPages` survives reopen.
+
+Reading the table page code, keep these invariants in mind:
+1. A live tuple owns exactly one slot, and the slot records its offset and size.
+2. Tuples never overlap and always lie inside the page; slot indices never
+   shrink, so an RID stays valid until the tuple is deleted or moved.
+3. Deleting marks the slot as a tombstone (size -1); space is reclaimed when
+   `Compact` repacks the data area, which `InsertTuple` triggers when needed.
+4. `UpdateTuple` works in place only when the record does not grow; otherwise
+   the heap inserts the new version first and deletes the old one, so RID changes.
 
 Why LRU-K and not plain LRU: a frame with fewer than K accesses has infinite
 distance and is evicted before any frame with a reuse history. A one-off scan

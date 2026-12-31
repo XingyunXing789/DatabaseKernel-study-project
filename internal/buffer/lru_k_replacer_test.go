@@ -131,3 +131,47 @@ func TestLRUKRejectsOutOfRangeFrame(t *testing.T) {
 	}()
 	r.RecordAccess(5)
 }
+
+// Regression test for a k-distance bug: the distance must be measured from
+// the k-th most recent access, not from the second most recent one. With
+// K = 3 the two definitions disagree, which used to evict the wrong frame.
+func TestLRUKWithK3UsesKthMostRecentAccess(t *testing.T) {
+	r := NewLRUKReplacerWithK(4, 3)
+
+	// Access timestamps (one tick per RecordAccess):
+	//   frame 0: 1, 2, 19, 20  -> kept history [2, 19, 20]
+	//   frame 1: 3, 5, 10      -> history [3, 5, 10]
+	//   frame 2: 4, 6..9, 11..18 -> kept history [16, 17, 18]
+	// True 3-distances: frame 0 = 18, frame 1 = 7, frame 2 = 2  -> evict 0.
+	// The old 2-distance formula gives 1, 5, 1                 -> evict 1.
+	record := func(f common.FrameID) { r.RecordAccess(f) }
+	record(0)
+	record(0)
+	record(1)
+	record(2)
+	record(1)
+	for tick := 0; tick < 4; tick++ {
+		record(2)
+	}
+	record(1)
+	for tick := 0; tick < 8; tick++ {
+		record(2)
+	}
+	record(0)
+	record(0)
+	for _, f := range []common.FrameID{0, 1, 2} {
+		r.SetEvictable(f, true)
+	}
+
+	victim, ok := r.Evict()
+	if !ok {
+		t.Fatalf("Evict returned no victim")
+	}
+	if victim != 0 {
+		t.Fatalf("Evict = frame %d, want frame 0 (largest 3-distance)", victim)
+	}
+	second, ok := r.Evict()
+	if !ok || second != 1 {
+		t.Fatalf("second Evict = frame %d (ok=%v), want frame 1", second, ok)
+	}
+}
