@@ -26,15 +26,22 @@ Current modules:
 - `internal/storage` — `Page` (fixed 4KB block), `DiskManager` (page I/O on one database file; allocation extends the file so every allocated page survives reopen), and `TablePage` (slotted page: slot directory, insert/get/update/delete, compaction)
 - `internal/buffer` — `LRUKReplacer` (eviction policy, configurable K), `BufferPoolManager` (frames, pin counts, dirty writeback, hit/miss/eviction stats) and `PageGuard` (scoped pin with idempotent `Release`)
 - `internal/table` — `Heap` (a chain of slotted pages over the buffer pool: insert, get, delete, update, scan; never pins two pages at once; tail and free-page hints keep appends to one page visit)
-- `internal/catalog` — persistent catalog stored on page 0 (`Open`, `CreateTable`, `OpenTable`, `DropTable`, `ListTables`, `CreateIndex`, `OpenIndex`, `DropIndex`); typed `Table` wrapper that encodes/decodes rows with the table schema and exposes a lazy row iterator
+- `internal/catalog` — persistent catalog stored on page 0 (`Open`, `CreateTable`, `OpenTable`, `DropTable`, `ListTables`, `CreateIndex`, `OpenIndex`, `DropIndex`, `ListIndexes`); typed `Table` wrapper that encodes/decodes rows with the table schema, exposes a lazy row iterator, and maintains every registered index on insert/delete/update (indexes are unique, built from existing rows, and a rejected write rolls back)
 - `internal/index` — disk-backed B+ tree (`CreateBPlusTree`, `OpenBPlusTree`, `Insert`, `Get`, `Delete`, `Scan`, `Height`) mapping unique int64 keys to RIDs; leaf/internal pages, split, borrow, merge, root collapse, meta page for reopening
-- `internal/executor` — pull-based (Volcano) execution engine: `Executor` interface (`Init`/`Next`/`ErrIteratorDone`), expressions (`ColumnRef`, `Constant`, `Comparison`, `And`, `Not`) and operators (`ValuesExec`, `SeqScanExec`, `FilterExec`, `ProjectExec`, `LimitExec`, `InsertExec`, `DeleteExec`, `UpdateExec`)
+- `internal/executor` — pull-based (Volcano) execution engine: `Executor` interface (`Init`/`Next`/`ErrIteratorDone`), expressions (`ColumnRef`, `Constant`, `Comparison`, `And`, `Not`) and operators (`ValuesExec`, `SeqScanExec`, `IndexScanExec`, `FilterExec`, `ProjectExec`, `LimitExec`, `InsertExec`, `DeleteExec`, `UpdateExec`)
+- `internal/optimizer` — rule-based optimizer over executor pipelines: pushes a filter below a projection (remapping column indexes) and turns a filtered sequential scan into an index scan when the predicate bounds an indexed INT column (`Optimize`, `OptimizeWithSteps` with a rule trace)
 
 ## Build and test
 ```
 go test ./...
 go vet ./...
 ```
+
+Measured on 5,000 rows of 100-byte payload (tree height 2): a point query
+through the optimized plan touches 4 pages versus 152 for a full scan; a
+10-row range touches 13 pages, while a contiguous 100-row range touches 104
+pages (about 1.5x cheaper), which is why the next step is a cost-based
+choice backed by statistics.
 
 ## Reference (ideas only, no code copied)
 - cmu-db/bustub — https://github.com/cmu-db/bustub

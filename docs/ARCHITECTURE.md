@@ -95,10 +95,10 @@ all layers above the buffer pool.
 | `storage/page`, disk side of `buffer` | `internal/storage` (`page.go`, `disk_manager.go`, `table_page.go`) | done (P1, P3) |
 | table heap (`storage/table`) | `internal/table` | done (P3) |
 | buffer pool | `internal/buffer` | done (P2) |
-| `catalog` | `internal/catalog` | done (P3.5, index metadata in P5 round) |
+| `catalog` | `internal/catalog` | done (P3.5; v3 index entries with column name and write-path maintenance in P6) |
 | `storage/index` | `internal/index` | done (P4, single-writer; latches come with P7) |
-| `execution` | `internal/executor` | done (P5 core: scan/filter/project/limit/values + insert/delete/update; IndexScan planned) |
-| `optimizer` | `internal/optimizer` | planned (P6) |
+| `execution` | `internal/executor` | done (P5 core + `IndexScanExec` in P6) |
+| `optimizer` | `internal/optimizer` | done (P6: predicate pushdown through Project, index selection; cost-based choice is next) |
 
 ## Our package contracts (as implemented)
 
@@ -108,9 +108,10 @@ all layers above the buffer pool.
 | `internal/buffer` | `NewBufferPoolManager`, `NewBufferPoolManagerWithK`, `FetchPage`, `NewPage`, `UnpinPage`, `FlushPage`, `FlushAllPages`, `FetchPageGuarded`, `NewPageGuarded`, `Stats`; `NewLRUKReplacerWithK`, `RecordAccess`, `SetEvictable`, `Remove`, `Evict`; `PageGuard` | frame placement, pin counts, dirty bits, k-distance computation, statistics counters |
 | `internal/types` | `ColumnType` (`TypeInt`, `TypeBool`, `TypeVarchar`), `Column`, `Schema`, `Value`, `Tuple`, `Encode`, `DecodeTuple`, `EncodeSchema`, `DecodeSchema` | row byte encoding, type checks, truncation and trailing-byte checks, schema codec |
 | `internal/table` | `CreateHeap`, `OpenHeap`, `FirstPageID`, `InsertTuple`, `GetTuple`, `DeleteTuple`, `UpdateTuple`, `Scan`, `InsertPageVisits` | page-chain walking, tail/free-page hints, new-page allocation and linking, record moving on growth |
-| `internal/catalog` | `Open`, `CreateTable`, `OpenTable`, `DropTable`, `ListTables`, `HasTable`, `CreateIndex`, `OpenIndex`, `DropIndex`, `ListIndexes`; `Table.InsertTuple`, `GetTuple`, `DeleteTuple`, `UpdateTuple`, `Scan`, `Iter` | catalog page byte layout (v2, index entries), schema validation, capacity check with cloned probe, rollback on failure |
-| `internal/index` | `CreateBPlusTree`, `OpenBPlusTree`, `MetaPageID`, `RootPageID`, `Height`, `Insert`, `Get`, `Delete`, `Scan` | node byte layout, separator rules, split/borrow/merge, root collapse, meta page updates |
-| `internal/executor` | `Executor` interface, `ErrIteratorDone`; `NewValuesExec`, `NewSeqScan`, `NewFilter`, `NewProject`, `NewLimit`, `NewInsert`, `NewDelete`, `NewUpdate`; expressions `ColumnRef`, `Constant`, `Comparison`, `And`, `Not`; source/target interfaces `ScanSource`, `InsertTarget`, `DeleteTarget`, `UpdateTarget` | pipeline wiring, pull-loop mechanics, one-shot count rows of write operators |
+| `internal/catalog` | `Open`, `CreateTable`, `OpenTable`, `DropTable`, `ListTables`, `HasTable`, `CreateIndex`, `OpenIndex`, `DropIndex`, `ListIndexes`; `Table.InsertTuple`, `GetTuple`, `DeleteTuple`, `UpdateTuple`, `Scan`, `Iter`, `IndexOn`, `ScanIndex` | catalog page byte layout (v3: index entries store index name, INT column name, meta page id), schema validation, capacity check with cloned probe, index build from heap, index maintenance and rollback on writes |
+| `internal/index` | `CreateBPlusTree`, `OpenBPlusTree`, `MetaPageID`, `RootPageID`, `Height`, `Insert`, `Get`, `Delete`, `Scan` | node byte layout, separator rules, split/borrow/merge, root collapse, meta page updates; a handle caches its root page id |
+| `internal/executor` | `Executor` interface, `ErrIteratorDone`; `NewValuesExec`, `NewSeqScan`, `NewIndexScan`, `NewFilter`, `NewProject`, `NewLimit`, `NewInsert`, `NewDelete`, `NewUpdate`; expressions `ColumnRef`, `Constant`, `Comparison`, `And`, `Not`; interfaces `ScanSource`, `IndexSource`, `InsertTarget`, `DeleteTarget`, `UpdateTarget`; child/predicate accessors used by the optimizer | pipeline wiring, pull-loop mechanics, one-shot count rows of write operators, lazy row fetch by RID |
+| `internal/optimizer` | `Optimize`, `OptimizeWithSteps`, `Result`, `Step`, `RulePushdown`, `RuleIndexSelection` | bottom-up tree rewrite, expression remapping through projections, conjunct collection, index range extraction and bound intersection, opaque-expression guard |
 
 Reading the buffer pool code, keep these invariants in mind:
 1. `FetchPage` always returns a pinned page; every pin is released by exactly one `UnpinPage`.
@@ -162,3 +163,31 @@ Reading the executor code, keep these invariants in mind:
    single count row; rows already written stay written if a later write fails.
 4. Expressions are pure functions of the tuple; comparing values of
    different kinds is an error, never a silent false.
+
+Reading the index maintenance and optimizer code, keep these invariants in
+mind:
+1. An index entry records the index name, the indexed INT column and the
+   tree's meta page. Only INT columns can be indexed, one index per column,
+   and keys are unique across the table.
+2. `CreateIndex` requires an empty tree, fills it from the live heap rows,
+   and registers the entry only after both the build and the page 0 write
+   succeed; a duplicate key or a full catalog removes every key it inserted.
+3. Every write through `catalog.Table` keeps the heap and all indexes in
+   agreement: insert checks uniqueness before writing the heap, delete
+   validates every index entry before removing it, and update refreshes an
+   index entry whenever the key changes or the heap moves the row to a new
+   RID even though the key stayed the same.
+4. A B+ tree handle caches its root page id; the catalog keeps the single
+   live handle per index so cached roots never go stale.
+5. Optimizer rewrites preserve rows: predicate pushdown only translates
+   expression types it understands through the projection mapping (an opaque
+   expression blocks it), and index selection keeps the original Filter on
+   top as a residual check, adding a key range only for comparisons between
+   a column and an INT constant under `AND`.
+6. Index selection is heuristic, not cost-based: any bounded range on an
+   indexed column chooses the index, even when the range covers most of the
+   table. Measured on 5,000 rows: point 4 pages vs 152, 10-row range 13 vs
+   152, contiguous 100-row range 104 vs 152.
+7. `IndexScanExec.Init` buffers RIDs only; `Next` fetches one row per call,
+   so a `Limit` above it stops heap fetches early. `lo > hi` is an empty
+   range and touches neither the index nor the heap.

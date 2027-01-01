@@ -23,6 +23,12 @@ func NewFilter(child Executor, predicate Expression) *FilterExec {
 // Schema implements Executor: filtering does not change the row shape.
 func (f *FilterExec) Schema() *types.Schema { return f.child.Schema() }
 
+// Child returns the operator this filter pulls from.
+func (f *FilterExec) Child() Executor { return f.child }
+
+// Predicate returns the filter condition evaluated for every child tuple.
+func (f *FilterExec) Predicate() Expression { return f.predicate }
+
 // Init implements Executor.
 func (f *FilterExec) Init() error { return f.child.Init() }
 
@@ -80,6 +86,17 @@ func NewProject(child Executor, columns ...types.Column) (*ProjectExec, error) {
 // Schema implements Executor.
 func (p *ProjectExec) Schema() *types.Schema { return p.schema }
 
+// Child returns the operator this projection pulls from.
+func (p *ProjectExec) Child() Executor { return p.child }
+
+// Columns returns the output columns in output order.
+func (p *ProjectExec) Columns() []types.Column { return p.schema.Columns() }
+
+// Indexes returns a copy of the mapping from output column i to child column
+// index. The optimizer uses it to rewrite predicates that reference the
+// projection's output in terms of the projection's child.
+func (p *ProjectExec) Indexes() []int { return append([]int(nil), p.index...) }
+
 // Init implements Executor.
 func (p *ProjectExec) Init() error { return p.child.Init() }
 
@@ -115,6 +132,12 @@ func NewLimit(child Executor, n int) *LimitExec {
 
 // Schema implements Executor.
 func (l *LimitExec) Schema() *types.Schema { return l.child.Schema() }
+
+// Child returns the operator this limit pulls from.
+func (l *LimitExec) Child() Executor { return l.child }
+
+// Limit returns the maximum number of tuples emitted per Init.
+func (l *LimitExec) Limit() int { return l.n }
 
 // Init implements Executor.
 func (l *LimitExec) Init() error {

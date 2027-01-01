@@ -44,6 +44,10 @@ const (
 //     keys in ascending order and holds at most one pin at a time.
 //   - The root page id lives on the meta page, so OpenBPlusTree with the
 //     meta page id restores the exact tree after a restart.
+//   - A handle caches the current root page id in memory, so one tree should
+//     have one live writer handle (the catalog keeps the only handle for
+//     each of its trees). A handle opened before another writer split the
+//     root still points at the old root; reopen it to see the new root.
 //   - Operations pin the pages on the root-to-leaf path (and a sibling while
 //     rebalancing), so the buffer pool needs roughly 2*height+3 frames.
 type BPlusTree struct {

@@ -70,6 +70,9 @@ func NewSeqScan(source ScanSource) *SeqScanExec {
 // Schema implements Executor: the scan output is the table schema.
 func (s *SeqScanExec) Schema() *types.Schema { return s.source.Schema() }
 
+// Source returns the table the scan reads from.
+func (s *SeqScanExec) Source() ScanSource { return s.source }
+
 // Init implements Executor: it starts a fresh iteration from the first page.
 func (s *SeqScanExec) Init() error {
 	s.iter = s.source.Iter()

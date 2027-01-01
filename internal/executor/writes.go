@@ -34,6 +34,12 @@ func NewInsert(child Executor, target InsertTarget) *InsertExec {
 // Schema implements Executor.
 func (i *InsertExec) Schema() *types.Schema { return i.schema }
 
+// Child returns the operator this insert drains.
+func (i *InsertExec) Child() Executor { return i.child }
+
+// Target returns the table this insert writes into.
+func (i *InsertExec) Target() InsertTarget { return i.target }
+
 // Init implements Executor.
 func (i *InsertExec) Init() error {
 	i.done = false
@@ -79,6 +85,12 @@ func NewDelete(child Executor, target DeleteTarget) *DeleteExec {
 
 // Schema implements Executor.
 func (d *DeleteExec) Schema() *types.Schema { return d.schema }
+
+// Child returns the operator this delete drains.
+func (d *DeleteExec) Child() Executor { return d.child }
+
+// Target returns the table this delete removes rows from.
+func (d *DeleteExec) Target() DeleteTarget { return d.target }
 
 // Init implements Executor.
 func (d *DeleteExec) Init() error {
@@ -133,6 +145,15 @@ func NewUpdate(child Executor, target UpdateTarget, setter UpdateFunc) *UpdateEx
 
 // Schema implements Executor.
 func (u *UpdateExec) Schema() *types.Schema { return u.schema }
+
+// Child returns the operator this update drains.
+func (u *UpdateExec) Child() Executor { return u.child }
+
+// Target returns the table this update rewrites rows in.
+func (u *UpdateExec) Target() UpdateTarget { return u.target }
+
+// Setter returns the row rewriting function.
+func (u *UpdateExec) Setter() UpdateFunc { return u.setter }
 
 // Init implements Executor.
 func (u *UpdateExec) Init() error {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/XingyunXing789/DatabaseKernel-study-project/internal/buffer"
 	"github.com/XingyunXing789/DatabaseKernel-study-project/internal/common"
+	"github.com/XingyunXing789/DatabaseKernel-study-project/internal/index"
 	"github.com/XingyunXing789/DatabaseKernel-study-project/internal/table"
 	"github.com/XingyunXing789/DatabaseKernel-study-project/internal/types"
 )
@@ -34,8 +35,8 @@ var (
 
 // Catalog page layout (little-endian):
 //
-//	offset 0   magic       8 bytes "DBKCAT02"
-//	offset 8   version     uint32 (2)
+//	offset 0   magic       8 bytes "DBKCAT03"
+//	offset 8   version     uint32 (3)
 //	offset 12  numTables   uint32
 //	offset 16  dataLen     uint32  bytes used by entries after the header
 //	offset 20  reserved    uint32 (0)
@@ -48,13 +49,15 @@ var (
 //	             schema       types.EncodeSchema output
 //	             numIndexes   uint32
 //	             indexes      concatenated, each:
-//	               idxNameLen uint32
-//	               idxName    idxNameLen bytes (UTF-8)
-//	               metaPageID int32   B+ tree meta page of the index
+//	               idxNameLen  uint32
+//	               idxName     idxNameLen bytes (UTF-8)
+//	               colNameLen  uint32
+//	               colName     colNameLen bytes (UTF-8), an INT column
+//	               metaPageID  int32   B+ tree meta page of the index
 const (
 	catalogPageID   = common.PageID(0)
-	catalogMagic    = "DBKCAT02"
-	catalogVersion  = 2
+	catalogMagic    = "DBKCAT03"
+	catalogVersion  = 3
 	catalogHeaderSz = 24
 )
 
@@ -80,9 +83,15 @@ type tableInfo struct {
 	indexes     []*indexInfo
 }
 
+// indexInfo is one registered index. column names the INT column whose
+// values are the B+ tree keys, so both the optimizer and the write path
+// know what the tree on disk means. tree caches the opened B+ tree; it is
+// never encoded into the catalog page.
 type indexInfo struct {
 	name       string
+	column     string
 	metaPageID common.PageID
+	tree       *index.BPlusTree
 }
 
 // Open loads the catalog of an existing database file, or formats page 0 of
@@ -168,11 +177,12 @@ func (c *Catalog) CreateTable(name string, schema *types.Schema) (*Table, error)
 		c.order = c.order[:len(c.order)-1]
 		return nil, err
 	}
-	return &Table{name: name, schema: schema, heap: heap}, nil
+	return &Table{name: name, schema: schema, heap: heap, cat: c, info: info}, nil
 }
 
 // OpenTable returns a handle for a registered table. The heap is reopened
-// from the first page id stored on the catalog page.
+// from the first page id stored on the catalog page; index trees are opened
+// lazily the first time a write or a scan needs them.
 func (c *Catalog) OpenTable(name string) (*Table, error) {
 	info, ok := c.entries[name]
 	if !ok {
@@ -182,6 +192,8 @@ func (c *Catalog) OpenTable(name string) (*Table, error) {
 		name:   info.name,
 		schema: info.schema,
 		heap:   table.OpenHeap(c.bpm, info.firstPageID),
+		cat:    c,
+		info:   info,
 	}, nil
 }
 
@@ -292,7 +304,7 @@ func encodeCatalog(infos []*tableInfo) []byte {
 		}
 		payloadLen := 4 + len(name) + 4 + 4 + len(schemaBytes) + 4
 		for _, idx := range info.indexes {
-			payloadLen += 4 + len(idx.name) + 4
+			payloadLen += 4 + len(idx.name) + 4 + len(idx.column) + 4
 		}
 		appendU32(uint32(payloadLen))
 		appendU32(uint32(len(name)))
@@ -304,6 +316,8 @@ func encodeCatalog(infos []*tableInfo) []byte {
 		for _, idx := range info.indexes {
 			appendU32(uint32(len(idx.name)))
 			image = append(image, idx.name...)
+			appendU32(uint32(len(idx.column)))
+			image = append(image, idx.column...)
 			appendU32(uint32(int32(idx.metaPageID)))
 		}
 	}
@@ -393,8 +407,9 @@ func decodeEntry(payload []byte) (*tableInfo, error) {
 	pos += 4
 	var indexes []*indexInfo
 	idxSeen := make(map[string]struct{}, numIndexes)
+	colSeen := make(map[string]struct{}, numIndexes)
 	for i := 0; i < numIndexes; i++ {
-		idx, err := decodeIndexEntry(payload[pos:])
+		idx, consumed, err := decodeIndexEntry(payload[pos:])
 		if err != nil {
 			return nil, fmt.Errorf("table %q index %d: %w", name, i, err)
 		}
@@ -402,7 +417,15 @@ func decodeEntry(payload []byte) (*tableInfo, error) {
 			return nil, fmt.Errorf("table %q: duplicate index name %q", name, idx.name)
 		}
 		idxSeen[idx.name] = struct{}{}
-		pos += 4 + len(idx.name) + 4
+		if _, dup := colSeen[idx.column]; dup {
+			return nil, fmt.Errorf("table %q: column %q is indexed twice", name, idx.column)
+		}
+		colSeen[idx.column] = struct{}{}
+		colIdx, ok := schema.IndexOf(idx.column)
+		if !ok || schema.ColumnAt(colIdx).Type != types.TypeInt {
+			return nil, fmt.Errorf("table %q: index %q references invalid column %q", name, idx.name, idx.column)
+		}
+		pos += consumed
 		indexes = append(indexes, idx)
 	}
 	if pos != len(payload) {
@@ -414,27 +437,39 @@ func decodeEntry(payload []byte) (*tableInfo, error) {
 	return &tableInfo{name: name, firstPageID: firstPageID, schema: schema, indexes: indexes}, nil
 }
 
-// decodeIndexEntry parses one index entry: nameLen, name, metaPageID.
-func decodeIndexEntry(payload []byte) (*indexInfo, error) {
+// decodeIndexEntry parses one index entry: nameLen, name, colLen, column,
+// metaPageID. It returns the entry and the number of bytes consumed so the
+// caller can advance through a concatenated index section.
+func decodeIndexEntry(payload []byte) (*indexInfo, int, error) {
 	pos := 0
 	remaining := func(n int) bool { return n >= 0 && len(payload)-pos >= n }
 	if !remaining(4) {
-		return nil, errors.New("index name length missing")
+		return nil, 0, errors.New("index name length missing")
 	}
 	nameLen := int(binary.LittleEndian.Uint32(payload[pos : pos+4]))
 	pos += 4
 	if nameLen <= 0 || !remaining(nameLen) {
-		return nil, fmt.Errorf("index name length %d is invalid", nameLen)
+		return nil, 0, fmt.Errorf("index name length %d is invalid", nameLen)
 	}
 	name := string(payload[pos : pos+nameLen])
 	pos += nameLen
 	if !remaining(4) {
-		return nil, fmt.Errorf("index %q: meta page id missing", name)
+		return nil, 0, fmt.Errorf("index %q: column name length missing", name)
+	}
+	colLen := int(binary.LittleEndian.Uint32(payload[pos : pos+4]))
+	pos += 4
+	if colLen <= 0 || !remaining(colLen) {
+		return nil, 0, fmt.Errorf("index %q: column name length %d is invalid", name, colLen)
+	}
+	column := string(payload[pos : pos+colLen])
+	pos += colLen
+	if !remaining(4) {
+		return nil, 0, fmt.Errorf("index %q: meta page id missing", name)
 	}
 	metaPageID := common.PageID(int32(binary.LittleEndian.Uint32(payload[pos : pos+4])))
 	pos += 4
 	if metaPageID == common.InvalidPageID || metaPageID < 0 {
-		return nil, fmt.Errorf("index %q: invalid meta page id %d", name, metaPageID)
+		return nil, 0, fmt.Errorf("index %q: invalid meta page id %d", name, metaPageID)
 	}
-	return &indexInfo{name: name, metaPageID: metaPageID}, nil
+	return &indexInfo{name: name, column: column, metaPageID: metaPageID}, pos, nil
 }

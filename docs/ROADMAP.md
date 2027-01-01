@@ -88,14 +88,41 @@ definition of done.
 - [x] Tests: end-to-end insert -> scan -> filter -> project -> limit pipeline,
       delete/update with predicate, restart persistence, 1-frame pool scan,
       type mismatch and arity errors
-- [ ] Next: arithmetic expressions, an `IndexScan` operator that uses the
-      B+ tree instead of the heap chain
+- [x] Follow-up delivered with P6: an `IndexScan` operator that uses the
+      B+ tree instead of the heap chain, and arithmetic expressions are still
+      pending
 
-## P6 - Optimizer
+## P6 - Optimizer and index-driven scans
 
-- [ ] Logical plan nodes and planner
-- [ ] Rewrite rules: predicate pushdown, column pruning
-- [ ] Tests: plan shape changes after optimization
+- [x] Index metadata v3: each index entry records its indexed INT column;
+      `CreateIndex` validates the column, builds the tree from the live heap
+      rows, rejects duplicate keys, and rolls back keys and registration on
+      failure (empty-tree guard included)
+- [x] Write-path index maintenance in `catalog.Table`: insert checks
+      uniqueness before touching the heap; delete validates every index entry
+      first; update refreshes an entry when the key changes or when the heap
+      moved the row to a new RID with the key unchanged
+- [x] `IndexScanExec`: inclusive key range `[lo, hi]`, RIDs buffered at
+      `Init`, rows fetched lazily by RID, stale index entries skipped,
+      `lo > hi` is an empty range, readable through `Limit`
+- [x] Rule-based optimizer over executor pipelines (`internal/optimizer`):
+      predicate pushdown through `Project` with column-index remapping
+      (opaque expressions block the rewrite) and index selection for
+      `=`, `<`, `<=`, `>`, `>=` comparisons against INT constants, including
+      `AND` intersection, reversed operands, open bounds, and contradictory
+      ranges; the original Filter stays as a residual check
+- [x] Tests: plan-shape assertions plus result equivalence against
+      unoptimized plans, a range-normalization table, idempotence, limit
+      staying above filter, optimized Delete/Update over an index scan, and
+      fake-source tests for stale RID skipping and lazy fetching
+- [x] Measured (5,000 rows, 100-byte payload, tree height 2): point query
+      4 pages vs 152 full scan; 10-row range 13 vs 152; contiguous 100-row
+      range 104 vs 152 (~1.5x), showing why heuristic index selection needs
+      a cost model next
+- [ ] Next: cost-based choice using table statistics / row counts, column
+      pruning, logical plan nodes and a SQL planner, pushing a filter through
+      Limit is intentionally not done because it changes which rows survive,
+      page reclamation for merged tree pages and dropped tables
 
 ## P7 - Concurrency & recovery (stretch)
 
